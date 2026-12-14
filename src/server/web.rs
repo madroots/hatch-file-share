@@ -100,8 +100,20 @@ fn safe_color(c: &str) -> String {
     if ok { c.to_string() } else { "#1F5BD6".into() }
 }
 
+/// Changes whenever the web app does. Asset URLs carry it, so browsers and CDNs that keep
+/// `/assets/*` for hours fetch the new files right after an upgrade.
+static ASSET_VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [APP_JS, APP_CSS, ICONS_JS] {
+        h.update(part.as_bytes());
+    }
+    hex::encode(&h.finalize()[..6])
+});
+
 async fn index(St(state): St<State>) -> Html<String> {
     let html = INDEX
+        .replace("{{V}}", &ASSET_VERSION)
         .replace("{{NAME}}", &esc(&state.app_name()))
         .replace("{{TAGLINE}}", &esc(&state.setting("brand.tagline")))
         .replace("{{ACCENT}}", &safe_color(&state.setting("brand.accent")));

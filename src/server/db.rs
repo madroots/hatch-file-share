@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    display_name TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS tokens (
     id TEXT PRIMARY KEY,
@@ -93,6 +94,15 @@ pub struct User {
     pub password_hash: String,
     pub is_admin: bool,
     pub created_at: i64,
+    /// Full name shown to people the user shares with; empty means "use the username".
+    pub display_name: String,
+}
+
+impl User {
+    /// The name to show other people: the display name, or the username when none is set.
+    pub fn shown_name(&self) -> &str {
+        if self.display_name.is_empty() { &self.username } else { &self.display_name }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -171,9 +181,10 @@ fn user_row(r: &Row) -> rusqlite::Result<User> {
         password_hash: r.get(3)?,
         is_admin: r.get::<_, i64>(4)? != 0,
         created_at: r.get(5)?,
+        display_name: r.get(6)?,
     })
 }
-const USER_COLS: &str = "id, username, email, password_hash, is_admin, created_at";
+const USER_COLS: &str = "id, username, email, password_hash, is_admin, created_at, display_name";
 
 fn token_row(r: &Row) -> rusqlite::Result<Token> {
     Ok(Token {
@@ -261,10 +272,10 @@ impl Db {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
         // Columns added after the first release: CREATE TABLE IF NOT EXISTS leaves older databases without them.
-        for col in ["sender", "created_via"] {
-            let present = conn.prepare("SELECT 1 FROM pragma_table_info('shares') WHERE name = ?1")?.exists([col])?;
+        for (table, col) in [("shares", "sender"), ("shares", "created_via"), ("users", "display_name")] {
+            let present = conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?.exists([table, col])?;
             if !present {
-                conn.execute(&format!("ALTER TABLE shares ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"), [])?;
+                conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"), [])?;
             }
         }
         Ok(Self(Mutex::new(conn)))
@@ -299,8 +310,8 @@ impl Db {
     }
     pub fn insert_user(&self, u: &User) -> DbResult<()> {
         self.c().execute(
-            "INSERT INTO users(id, username, email, password_hash, is_admin, created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![u.id, u.username, u.email, u.password_hash, u.is_admin as i64, u.created_at],
+            &format!("INSERT INTO users({USER_COLS}) VALUES(?1,?2,?3,?4,?5,?6,?7)"),
+            params![u.id, u.username, u.email, u.password_hash, u.is_admin as i64, u.created_at, u.display_name],
         )?;
         Ok(())
     }
@@ -326,8 +337,8 @@ impl Db {
     }
     pub fn update_user(&self, u: &User) -> DbResult<()> {
         self.c().execute(
-            "UPDATE users SET username=?2, email=?3, password_hash=?4, is_admin=?5 WHERE id=?1",
-            params![u.id, u.username, u.email, u.password_hash, u.is_admin as i64],
+            "UPDATE users SET username=?2, email=?3, password_hash=?4, is_admin=?5, display_name=?6 WHERE id=?1",
+            params![u.id, u.username, u.email, u.password_hash, u.is_admin as i64, u.display_name],
         )?;
         Ok(())
     }

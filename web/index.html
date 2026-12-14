@@ -3,23 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="accent" content="{{ACCENT}}">
   <title>{{NAME}}</title>
   <meta name="description" content="{{TAGLINE}}">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="alternate" type="text/plain" href="/llms.txt" title="Guide for AI agents">
+  <link rel="preload" href="/assets/fonts/plex-sans-latin-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/plex-sans-latin-600.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/assets/app.css">
-  <style>:root { --accent: {{ACCENT}}; }</style>
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="/" data-link><span class="logo" id="logo">·</span><span id="brand-name">{{NAME}}</span></a>
-    <button class="menu-btn" id="menu" aria-label="Menu">☰</button>
-    <nav id="nav"></nav>
+  <header class="topbar" id="topbar">
+    <a class="brand" href="/" data-link aria-label="{{NAME}} home"><span class="mark" id="logo" aria-hidden="true"></span><span class="brand-name" id="brand-name">{{NAME}}</span></a>
+    <nav class="nav" id="nav" aria-label="Main"></nav>
+    <div class="bar-end" id="bar-end"></div>
+    <button class="menu-btn" id="menu" aria-label="Menu" aria-expanded="false" aria-controls="mobile-menu" hidden></button>
   </header>
-  <main id="app"><div class="center muted">Loading…</div></main>
+  <div class="mobile-menu" id="mobile-menu"></div>
+  <main id="app"><div class="loading" aria-live="polite">Loading…</div></main>
   <footer class="footer" id="footer"></footer>
-  <div id="toasts"></div>
-  <noscript><p class="center">This page needs JavaScript. Agents: read <a href="/llms.txt">/llms.txt</a>.</p></noscript>
+  <div id="toasts" aria-live="polite"></div>
+  <noscript><p class="noscript">This page needs JavaScript. Agents: read <a href="/llms.txt">/llms.txt</a>.</p></noscript>
+  <script src="/assets/icons.js"></script>
   <script src="/assets/app.js"></script>
 </body>
 </html>

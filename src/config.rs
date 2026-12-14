@@ -55,7 +55,7 @@ pub const DEFS: &[Def] = &[
     d("brand.name", "Hatch", Text, "Branding", "Product name", "Shown in the title, web pages, emails and agent docs.", true, true),
     d("brand.tagline", "File sharing for people and AI agents", Text, "Branding", "Tagline", "One line under the name on the home page.", true, true),
     d("brand.logo_text", "", Text, "Branding", "Logo letters", "One or two letters drawn in the logo badge. Empty: the product name's initials.", true, true),
-    d("brand.accent", "#7C5CFF", Color, "Branding", "Accent colour", "Hex colour used for buttons and highlights.", true, true),
+    d("brand.accent", "#1F5BD6", Color, "Branding", "Accent colour", "Hex colour used for buttons and highlights.", true, true),
     d("brand.footer", "", Text, "Branding", "Footer text", "Optional line at the bottom of web pages.", true, true),
     d("brand.support_url", "", Text, "Branding", "Support / legal link", "Optional link shown in the footer (imprint, privacy, help).", true, true),
     d("brand.show_home_page", "true", Bool, "Branding", "Show home page", "When off, visitors to / go straight to sign in.", true, true),

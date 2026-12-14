@@ -72,6 +72,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
                 password_hash: server::shares::hash_password(pw).map_err(|e| anyhow::anyhow!(e.message))?,
                 is_admin: true,
                 created_at: util::now(),
+                display_name: String::new(),
             };
             state.db.insert_user(&u)?;
             println!("Admin '{user}' created.");

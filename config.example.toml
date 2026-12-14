@@ -11,7 +11,7 @@
 # Logo letters (web). One or two letters drawn in the logo badge. Empty: the product name's initials.
 # logo_text = ""
 # Accent colour (web). Hex colour used for buttons and highlights.
-# accent = "#7C5CFF"
+# accent = "#1F5BD6"
 # Footer text (web). Optional line at the bottom of web pages.
 # footer = ""
 # Support / legal link (web). Optional link shown in the footer (imprint, privacy, help).

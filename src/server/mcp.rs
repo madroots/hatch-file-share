@@ -307,6 +307,7 @@ async fn call_tool(state: &State, caller: &Caller, name: &str, args: Value) -> A
         "server_info" => {
             let mut v = super::api::info_json(state);
             v["signed_in_as"] = json!(caller.user.as_ref().map(|u| &u.username));
+            v["signed_in_display_name"] = json!(caller.user.as_ref().map(|u| &u.display_name));
             v["scopes"] = json!(caller.scopes);
             Ok(v)
         }

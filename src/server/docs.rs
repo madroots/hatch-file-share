@@ -78,6 +78,13 @@ With `files`, the share is completed immediately. Without them it stays open for
 - POST /api/v1/reverse-shares {{"name": "Send me your logs", "expiration": "3d", "max_uses": 1}} -> link people upload to
 - GET /api/v1/reverse-shares -> upload links with the shares received
 
+## Your account
+
+- GET /api/v1/me -> {{"user": {{id, username, display_name, email, is_admin, created_at}}, "scopes", "via_api_key"}}
+- PATCH /api/v1/me {{username, display_name, email}}: `display_name` is the full name shown to people you share with
+  (up to 100 characters; empty shows the username). Shares report it as `creator_name` next to `creator` (the username);
+  shares sent through an upload link also carry `received_by` (the link owner's name) and `reverse_share_name`.
+
 Full schema: {url}/api/v1/openapi.json
 "##,
         tagline = state.setting("brand.tagline"),
@@ -113,6 +120,12 @@ pub fn openapi(state: &AppState) -> Value {
         "max_views": { "type": "integer" }, "recipients": { "type": "array", "items": { "type": "string" } },
         "metadata": { "type": "object" }, "reverse_share_token": { "type": "string" },
         "files": { "type": "array", "items": file }, "complete": { "type": "boolean" } } });
+    let account = json!({ "type": "object", "properties": {
+        "username": { "type": "string" }, "email": { "type": "string" }, "password": { "type": "string" },
+        "display_name": { "type": "string", "maxLength": 100, "description": "Full name shown to people you share with; empty shows the username" } } });
+    let update_me = json!({ "type": "object", "properties": {
+        "username": { "type": "string" }, "email": { "type": "string" },
+        "display_name": { "type": "string", "maxLength": 100, "description": "Full name shown to people you share with; empty shows the username" } } });
     let id = ("id", "path", "Share id");
     let fid = ("file", "path", "File id or name");
     json!({
@@ -125,8 +138,8 @@ pub fn openapi(state: &AppState) -> Value {
         "paths": {
             "/api/v1/info": { "get": op("Public server settings and limits", "server") },
             "/api/v1/auth/login": { "post": with_body(op("Sign in; returns a session token", "auth"), json!({ "type": "object", "properties": { "login": { "type": "string" }, "password": { "type": "string" } } })) },
-            "/api/v1/auth/register": { "post": op("Create an account", "auth") },
-            "/api/v1/me": { "get": op("The signed-in account", "auth") },
+            "/api/v1/auth/register": { "post": with_body(op("Create an account", "auth"), account) },
+            "/api/v1/me": { "get": op("The signed-in account (id, username, display_name, email, is_admin, created_at)", "auth"), "patch": with_body(op("Change your username, display name or email", "auth"), update_me) },
             "/api/v1/me/keys": { "get": op("List API keys", "auth"), "post": with_body(op("Create an API key (shown once)", "auth"), json!({ "type": "object", "properties": { "name": { "type": "string" }, "scopes": { "type": "array", "items": { "type": "string", "enum": ["read", "write", "admin"] } }, "expires_days": { "type": "integer" } } })) },
             "/api/v1/upload": { "post": with_params(op("Quick upload: multipart files or raw body -> completed share", "shares"), &[("name", "query", "File name for a raw body"), ("expiration", "query", "e.g. 7d")]) },
             "/api/v1/shares": { "get": op("My shares", "shares"), "post": with_body(op("Create a share (optionally with inline files)", "shares"), create_share) },

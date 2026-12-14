@@ -13,11 +13,30 @@ use axum::{
 const INDEX: &str = include_str!("../../web/index.html");
 const APP_JS: &str = include_str!("../../web/app.js");
 const APP_CSS: &str = include_str!("../../web/app.css");
+const ICONS_JS: &str = include_str!("../../web/icons.js");
+
+/// IBM Plex Sans / Mono (SIL Open Font License), Latin and Latin Extended subsets.
+const FONTS: &[(&str, &[u8])] = &[
+    ("plex-sans-latin-400.woff2", include_bytes!("../../web/fonts/plex-sans-latin-400.woff2")),
+    ("plex-sans-latin-500.woff2", include_bytes!("../../web/fonts/plex-sans-latin-500.woff2")),
+    ("plex-sans-latin-600.woff2", include_bytes!("../../web/fonts/plex-sans-latin-600.woff2")),
+    ("plex-sans-latin-700.woff2", include_bytes!("../../web/fonts/plex-sans-latin-700.woff2")),
+    ("plex-sans-latin-ext-400.woff2", include_bytes!("../../web/fonts/plex-sans-latin-ext-400.woff2")),
+    ("plex-sans-latin-ext-500.woff2", include_bytes!("../../web/fonts/plex-sans-latin-ext-500.woff2")),
+    ("plex-sans-latin-ext-600.woff2", include_bytes!("../../web/fonts/plex-sans-latin-ext-600.woff2")),
+    ("plex-sans-latin-ext-700.woff2", include_bytes!("../../web/fonts/plex-sans-latin-ext-700.woff2")),
+    ("plex-mono-latin-400.woff2", include_bytes!("../../web/fonts/plex-mono-latin-400.woff2")),
+    ("plex-mono-latin-500.woff2", include_bytes!("../../web/fonts/plex-mono-latin-500.woff2")),
+    ("plex-mono-latin-ext-400.woff2", include_bytes!("../../web/fonts/plex-mono-latin-ext-400.woff2")),
+    ("plex-mono-latin-ext-500.woff2", include_bytes!("../../web/fonts/plex-mono-latin-ext-500.woff2")),
+];
 
 pub fn routes() -> Router<State> {
     let mut r = Router::new()
         .route("/assets/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
         .route("/assets/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS) }))
+        .route("/assets/icons.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], ICONS_JS) }))
+        .route("/assets/fonts/{name}", get(font))
         .route("/favicon.svg", get(favicon))
         .route("/llms.txt", get(llms))
         .route("/api/v1/openapi.json", get(openapi))
@@ -26,6 +45,17 @@ pub fn routes() -> Router<State> {
         r = r.route(p, get(index));
     }
     r.fallback(fallback)
+}
+
+async fn font(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    match FONTS.iter().find(|(n, _)| *n == name) {
+        Some((_, bytes)) => (
+            [(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=31536000, immutable")],
+            *bytes,
+        )
+            .into_response(),
+        None => super::ApiError::not_found("No such font").into_response(),
+    }
 }
 
 async fn fallback(st: St<State>, uri: axum::http::Uri) -> Response {
@@ -41,7 +71,7 @@ fn esc(s: &str) -> String {
 
 fn safe_color(c: &str) -> String {
     let ok = c.starts_with('#') && c.len() <= 9 && c[1..].chars().all(|ch| ch.is_ascii_hexdigit());
-    if ok { c.to_string() } else { "#7C5CFF".into() }
+    if ok { c.to_string() } else { "#1F5BD6".into() }
 }
 
 async fn index(St(state): St<State>) -> Html<String> {
@@ -56,7 +86,7 @@ async fn favicon(St(state): St<State>) -> Response {
     let letters = esc(&state.logo_letters());
     let accent = safe_color(&state.setting("brand.accent"));
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="{accent}"/><text x="32" y="43" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="30" font-weight="700" fill="#fff" text-anchor="middle">{letters}</text></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28"><clipPath id="c"><rect width="28" height="28" rx="7"/></clipPath><g clip-path="url(#c)"><rect width="28" height="28" fill="{accent}"/><path d="M9 29 29 9M16 29 29 16M23 29 29 23" stroke="#fff" stroke-width="2.6" opacity=".3"/></g><text x="14" y="19" font-family="IBM Plex Sans,Segoe UI,Arial,sans-serif" font-size="14" font-weight="700" fill="#fff" text-anchor="middle">{letters}</text></svg>"##
     );
     ([(header::CONTENT_TYPE, "image/svg+xml")], svg).into_response()
 }

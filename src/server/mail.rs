@@ -28,7 +28,7 @@ fn expires_text(ts: i64) -> String {
 }
 
 pub fn recipient_mail(state: &AppState, share: &Share, creator: Option<&User>) -> (String, String) {
-    let who = creator.map(|u| format!("{} ({})", u.username, u.email)).unwrap_or_else(|| "Someone".into());
+    let who = creator.map(|u| format!("{} ({})", u.shown_name(), u.email)).unwrap_or_else(|| "Someone".into());
     let pairs = [
         ("creator", who),
         ("creatorEmail", creator.map(|u| u.email.clone()).unwrap_or_default()),

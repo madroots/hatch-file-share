@@ -92,7 +92,16 @@ fn validate_account(username: &str, email: &str, password: Option<&str>) -> ApiR
     Ok(())
 }
 
-fn new_user(state: &State, username: &str, email: &str, password: &str, is_admin: bool) -> ApiResult<User> {
+/// Trimmed full name; empty means "show the username".
+fn display_name(name: &str) -> ApiResult<String> {
+    let n = name.trim();
+    if n.chars().count() > 100 || n.chars().any(char::is_control) {
+        return Err(ApiError::bad("bad_display_name", "Full names are up to 100 characters on one line"));
+    }
+    Ok(n.to_string())
+}
+
+fn new_user(state: &State, username: &str, display: &str, email: &str, password: &str, is_admin: bool) -> ApiResult<User> {
     validate_account(username, email, Some(password))?;
     let user = User {
         id: uuid::Uuid::new_v4().to_string(),
@@ -101,6 +110,7 @@ fn new_user(state: &State, username: &str, email: &str, password: &str, is_admin
         password_hash: shares::hash_password(password)?,
         is_admin,
         created_at: util::now(),
+        display_name: display_name(display)?,
     };
     state.db.insert_user(&user)?;
     Ok(user)
@@ -161,6 +171,8 @@ async fn health(St(state): St<State>) -> Json<Value> {
 #[serde(deny_unknown_fields)]
 struct NewAccount {
     username: String,
+    #[serde(default)]
+    display_name: String,
     email: String,
     password: String,
 }
@@ -169,7 +181,7 @@ async fn setup(St(state): St<State>, JsonBody(b): JsonBody<NewAccount>) -> ApiRe
     if state.db.user_count()? > 0 {
         return Err(ApiError::forbidden("already_set_up", "This server already has an admin"));
     }
-    let user = new_user(&state, &b.username, &b.email, &b.password, true)?;
+    let user = new_user(&state, &b.username, &b.display_name, &b.email, &b.password, true)?;
     session_response(&state, &user)
 }
 
@@ -180,7 +192,7 @@ async fn register(St(state): St<State>, JsonBody(b): JsonBody<NewAccount>) -> Ap
     if !state.flag("shares.allow_registration") {
         return Err(ApiError::forbidden("registration_closed", "Sign-up is turned off on this server"));
     }
-    let user = new_user(&state, &b.username, &b.email, &b.password, false)?;
+    let user = new_user(&state, &b.username, &b.display_name, &b.email, &b.password, false)?;
     session_response(&state, &user)
 }
 
@@ -216,6 +228,7 @@ async fn me(caller: Caller) -> ApiResult<Json<Value>> {
 #[serde(deny_unknown_fields)]
 struct UpdateMe {
     username: Option<String>,
+    display_name: Option<String>,
     email: Option<String>,
 }
 
@@ -223,6 +236,9 @@ async fn update_me(St(state): St<State>, caller: Caller, JsonBody(b): JsonBody<U
     let mut u = caller.require("write")?.clone();
     if let Some(n) = b.username {
         u.username = n.trim().to_string();
+    }
+    if let Some(n) = b.display_name {
+        u.display_name = display_name(&n)?;
     }
     if let Some(e) = b.email {
         u.email = e.trim().to_string();
@@ -874,7 +890,7 @@ async fn my_reverse_shares(St(state): St<State>, caller: Caller) -> ApiResult<Js
 /// Public: what an upload link allows (for the upload page).
 async fn get_reverse_share(St(state): St<State>, Path(token): Path<String>) -> ApiResult<Json<Value>> {
     let rs = shares::valid_reverse_share(&state, &token)?;
-    let owner = state.db.user(&rs.creator_id)?.map(|u| u.username);
+    let owner = state.db.user(&rs.creator_id)?.map(|u| u.shown_name().to_string());
     Ok(Json(json!({
         "name": rs.name,
         "expires_at": rs.expires_at,
@@ -908,6 +924,8 @@ async fn admin_users(St(state): St<State>, caller: Caller) -> ApiResult<Json<Val
 #[serde(deny_unknown_fields)]
 struct AdminNewUser {
     username: String,
+    #[serde(default)]
+    display_name: String,
     email: String,
     #[serde(default)]
     password: String,
@@ -919,10 +937,11 @@ async fn admin_create_user(St(state): St<State>, caller: Caller, JsonBody(b): Js
     caller.require_admin()?;
     let generated = b.password.is_empty();
     let password = if generated { util::random_secret(14) } else { b.password.clone() };
-    let user = new_user(&state, &b.username, &b.email, &password, b.is_admin)?;
+    let user = new_user(&state, &b.username, &b.display_name, &b.email, &password, b.is_admin)?;
     if state.flag("smtp.enabled") {
         let body = format!(
-            "Hi!\n\nYou were invited to {}: {}\n\nSign in as \"{}\" with the password \"{}\" and change it afterwards.",
+            "Hi {}!\n\nYou were invited to {}: {}\n\nSign in as \"{}\" with the password \"{}\" and change it afterwards.",
+            user.shown_name(),
             state.app_name(),
             state.public_url(),
             user.username,
@@ -937,6 +956,7 @@ async fn admin_create_user(St(state): St<State>, caller: Caller, JsonBody(b): Js
 #[serde(default, deny_unknown_fields)]
 struct AdminUpdateUser {
     username: Option<String>,
+    display_name: Option<String>,
     email: Option<String>,
     password: Option<String>,
     is_admin: Option<bool>,
@@ -947,6 +967,9 @@ async fn admin_update_user(St(state): St<State>, caller: Caller, Path(id): Path<
     let mut u = state.db.user(&id)?.ok_or_else(|| ApiError::not_found("User not found"))?;
     if let Some(n) = b.username {
         u.username = n.trim().into();
+    }
+    if let Some(n) = b.display_name {
+        u.display_name = display_name(&n)?;
     }
     if let Some(e) = b.email {
         u.email = e.trim().into();
@@ -1029,7 +1052,7 @@ async fn admin_update_settings(St(state): St<State>, caller: Caller, JsonBody(b)
                     return Err(ApiError::bad("bad_value", format!("{}: enter a number", d.label)))
                 }
                 Kind::Color if !(val.starts_with('#') && (val.len() == 7 || val.len() == 4)) => {
-                    return Err(ApiError::bad("bad_value", format!("{}: use a hex colour like #7C5CFF", d.label)))
+                    return Err(ApiError::bad("bad_value", format!("{}: use a hex colour like #1F5BD6", d.label)))
                 }
                 _ => {}
             }

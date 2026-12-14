@@ -337,6 +337,88 @@ async fn mcp_tools_create_and_read_shares() {
     assert!(tool_error(&res).contains("missing_scope"));
 }
 
+/// People see the full name; the username stays the account handle.
+#[tokio::test]
+async fn full_names_are_shown_to_people_you_share_with() {
+    let s = Server::new();
+    let r = s
+        .json("POST", "/api/v1/auth/setup", None, json!({ "username": "alex", "display_name": "  Alex Lee ", "email": "alex@example.com", "password": "long-password-1" }))
+        .await;
+    assert_eq!((r.status, r.json()["user"]["display_name"].as_str()), (StatusCode::OK, Some("Alex Lee")), "{}", r.text());
+    let alex = r.json()["token"].as_str().unwrap().to_string();
+    let me = s.get("/api/v1/me", Some(&alex)).await.json();
+    assert_eq!((me["user"]["username"].as_str(), me["user"]["display_name"].as_str()), (Some("alex"), Some("Alex Lee")));
+
+    let r = s.json("POST", "/api/v1/auth/register", None, json!({ "username": "bob", "email": "bob@example.com", "password": "long-password-2" })).await;
+    assert_eq!(r.json()["user"]["display_name"], "", "{}", r.text());
+    let bob = r.json()["token"].as_str().unwrap().to_string();
+
+    let r = s.json("PATCH", "/api/v1/me", Some(&alex), json!({ "display_name": "x".repeat(101) })).await;
+    assert_eq!(r.error(), "bad_display_name", "{}", r.text());
+    let r = s.json("PATCH", "/api/v1/me", Some(&alex), json!({ "display_name": "Alex Q. Lee" })).await;
+    assert_eq!(r.json()["display_name"], "Alex Q. Lee", "{}", r.text());
+    assert_eq!(s.get("/api/v1/me", Some(&alex)).await.json()["user"]["display_name"], "Alex Q. Lee");
+    let r = s.json("PATCH", "/api/v1/me", Some(&alex), json!({ "display_nam": "typo" })).await;
+    assert_eq!(r.error(), "invalid_body", "{}", r.text());
+
+    // Shares name their creator by full name, falling back to the username.
+    let files = json!([{ "name": "a.txt", "content": "a" }]);
+    for (who, username, name) in [(&alex, "alex", "Alex Q. Lee"), (&bob, "bob", "bob")] {
+        let r = s.json("POST", "/api/v1/shares", Some(who), json!({ "files": files })).await;
+        let id = r.json()["id"].as_str().unwrap().to_string();
+        let share = s.get(&format!("/api/v1/shares/{id}"), None).await.json();
+        assert_eq!((share["creator"].as_str(), share["creator_name"].as_str()), (Some(username), Some(name)), "{share}");
+    }
+
+    // The upload page says who is asking by full name.
+    let r = s.json("POST", "/api/v1/reverse-shares", Some(&alex), json!({ "name": "Send me the contract" })).await;
+    let link = r.json()["token"].as_str().unwrap().to_string();
+    assert_eq!(s.get(&format!("/api/v1/reverse-shares/{link}"), None).await.json()["owner"], "Alex Q. Lee");
+
+    // What came in through the link names the link and who received it; other shares don't.
+    let r = s.json("POST", "/api/v1/shares", None, json!({ "reverse_share_token": link, "sender": "ana@client.com", "files": files })).await;
+    assert!(r.status.is_success(), "{}", r.text());
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let share = s.get(&format!("/api/v1/shares/{id}"), Some(&alex)).await.json();
+    assert_eq!((share["received_by"].as_str(), share["reverse_share_name"].as_str()), (Some("Alex Q. Lee"), Some("Send me the contract")), "{share}");
+    let r = s.json("POST", "/api/v1/shares", Some(&bob), json!({ "files": files })).await;
+    assert_eq!((r.json()["received_by"].clone(), r.json()["reverse_share_name"].clone()), (Value::Null, Value::Null), "{}", r.text());
+
+    // Admins set it too, and see it in the user list.
+    let r = s.json("POST", "/api/v1/admin/users", Some(&alex), json!({ "username": "cara", "display_name": "Cara Diaz", "email": "cara@example.com" })).await;
+    assert_eq!(r.json()["user"]["display_name"], "Cara Diaz", "{}", r.text());
+    let cara = r.json()["user"]["id"].as_str().unwrap().to_string();
+    let r = s.json("PATCH", &format!("/api/v1/admin/users/{cara}"), Some(&alex), json!({ "display_name": "" })).await;
+    assert_eq!(r.json()["display_name"], "", "{}", r.text());
+    let users = s.get("/api/v1/admin/users", Some(&alex)).await.json();
+    let names: Vec<&str> = users["users"].as_array().unwrap().iter().map(|u| u["display_name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Alex Q. Lee", "", ""]);
+}
+
+/// Databases from before full names existed gain the column when opened.
+#[test]
+fn older_databases_gain_display_names() {
+    let dir = std::env::temp_dir().join(format!("hatch-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("old.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+             INSERT INTO users VALUES ('u1', 'old', 'old@example.com', 'x', 1, 0);",
+        )
+        .unwrap();
+    let db = Db::open(&path).unwrap();
+    let mut u = db.user("u1").unwrap().unwrap();
+    assert_eq!((u.username.as_str(), u.display_name.as_str(), u.shown_name()), ("old", "", "old"));
+    u.display_name = "Old Timer".into();
+    db.update_user(&u).unwrap();
+    assert_eq!(db.user("u1").unwrap().unwrap().shown_name(), "Old Timer");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn logo_letters_follow_the_brand_name() {
     let s = Server::new();

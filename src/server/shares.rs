@@ -644,7 +644,12 @@ pub fn file_json(state: &AppState, share: &Share, f: &FileRow) -> Value {
 
 pub fn share_json(state: &AppState, share: &Share, files: &[FileRow], owner: bool) -> Value {
     let size: i64 = files.iter().map(|f| f.size).sum();
-    let creator = share.creator_id.as_deref().and_then(|c| state.db.user(c).ok().flatten()).map(|u| u.username);
+    let creator = share.creator_id.as_deref().and_then(|c| state.db.user(c).ok().flatten());
+    let creator_name = creator.as_ref().map(|u| u.shown_name().to_string());
+    let creator = creator.map(|u| u.username);
+    let received_by = share.received_by.as_deref().and_then(|id| state.db.user(id).ok().flatten()).map(|u| u.shown_name().to_string());
+    let reverse_share_name =
+        share.reverse_share_id.as_deref().and_then(|id| state.db.reverse_share(id).ok().flatten()).map(|r| r.name);
     let mut v = json!({
         "id": share.id,
         "name": share.name,
@@ -661,6 +666,9 @@ pub fn share_json(state: &AppState, share: &Share, files: &[FileRow], owner: boo
         "file_count": files.len(),
         "zip_url": if share.zip_ready { Value::String(format!("{}/api/v1/shares/{}/zip", state.public_url(), share.id)) } else { Value::Null },
         "creator": creator,
+        "creator_name": creator_name,
+        "received_by": received_by,
+        "reverse_share_name": reverse_share_name,
         "sender": share.sender,
         "files": files.iter().map(|f| file_json(state, share, f)).collect::<Vec<_>>(),
     });

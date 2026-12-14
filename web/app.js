@@ -1832,7 +1832,7 @@ function linksTab(links, reload) {
 }
 
 function newLinkDialog(done) {
-  const max = size(S.info["shares.max_size"]);
+  const maxBytes = Number(S.info["shares.max_size"]) || Infinity, max = size(maxBytes);
   let created = false;
   modal({
     title: "Request files", subtitle: "Anyone with the link can send you files, no account needed.",
@@ -1844,8 +1844,10 @@ function newLinkDialog(done) {
         <div class="hint">${h(EXPIRY_NOTE)}</div></div>
       <div class="cols">
         <div class="field"><label for="l-uses">Number of uploads</label><input id="l-uses" name="max_uses" type="number" min="1" step="1" value="1"><div class="msg" id="l-uses-msg"></div></div>
-        <div class="field"><label for="l-size">Max size<span class="optional">(e.g. 200MB)</span></label><input id="l-size" name="max_share_size" placeholder="${h(max)}">
-          <div class="hint">Leave empty to allow up to ${h(max)}.</div></div>
+        <div class="field"><label for="l-size">Max size<span class="optional">(optional)</span></label>
+          <div class="unit-input"><input id="l-size" name="size" inputmode="decimal" autocomplete="off" placeholder="e.g. 200">
+            <select id="l-unit" name="unit" aria-label="Unit"><option>MB</option><option>GB</option></select></div>
+          <div class="msg" id="l-size-msg"><div class="hint">Leave empty to allow up to ${h(max)}.</div></div></div>
       </div>
       <label class="check"><input type="checkbox" name="simplified"><span>Simple page: just files, no name or note</span></label>
       ${S.info.smtp_enabled ? `<label class="check"><input type="checkbox" name="notify" checked><span>Email me when someone uploads</span></label>` : ""}
@@ -1860,11 +1862,19 @@ function newLinkDialog(done) {
           setFieldError("l-uses", "Enter a whole number of uploads, 1 or more.");
           return $("#l-uses", m.body).focus();
         }
+        // A number in the chosen unit; "200 MB" or "1.5gb" typed into the box work too.
+        let bytes;
+        if (f.size.trim()) {
+          const sm = /^(\d+(?:[.,]\d+)?)\s*(kb|mb|gb)?$/i.exec(f.size.trim());
+          bytes = sm ? Math.round(Number(sm[1].replace(",", ".")) * UNIT[(sm[2] || f.unit).toUpperCase()]) : 0;
+          const why = !bytes ? "Enter a size, like 200 with MB or 1.5 with GB." : bytes > maxBytes ? `This server allows up to ${max}.` : "";
+          if (why) { setFieldError("l-size", why); return $("#l-size", m.body).focus(); }
+        }
         $("#nf-go", m.el).disabled = true;
         try {
           const r = await api("POST", "/api/v1/reverse-shares", {
             name: f.name.trim(), expiration: f.expiration, max_uses: Number(f.max_uses),
-            max_share_size: f.max_share_size || undefined, simplified: !!f.simplified, notify: !!f.notify,
+            max_share_size: bytes ? String(bytes) : undefined, simplified: !!f.simplified, notify: !!f.notify,
           });
           m.set({
             title: "Upload link created", subtitle: r.name,

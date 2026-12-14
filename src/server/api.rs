@@ -878,6 +878,9 @@ pub fn make_reverse_share(state: &State, caller: &Caller, b: NewReverseShare) ->
         Some(s) => util::parse_size(s).map_err(|e| ApiError::bad("bad_size", e))?,
         None => global,
     };
+    if size == 0 {
+        return Err(ApiError::bad("bad_size", "The size limit must be more than 0"));
+    }
     if size > global {
         return Err(ApiError::bad("size_too_big", format!("The largest allowed share is {}", util::human_size(global))));
     }

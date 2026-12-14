@@ -749,9 +749,12 @@ function expirationOptions(selected, { never = true } = {}) {
  * publishes the draft. Files that would take the share over `maxBytes` wait ("Not uploaded")
  * until others are removed. Drafts nobody finishes are removed by the server's hourly clean-up.
  */
-function uploader({ reverseToken = null, existing = null, maxBytes = Infinity, alive = () => true, changed = () => {} } = {}) {
+function uploader({ reverseToken = null, existing = null, maxBytes = Infinity, alive = () => true, changed = () => {}, tick = changed } = {}) {
   const chunk = Number(S.info["shares.chunk_size"]) || 10_000_000;
   const U = { files: [], share: existing, running: null, startError: null, finishing: false, maxBytes, removals: new Set() };
+  // Byte progress arrives many times a second: redraw it at most once per frame, and only the bars.
+  let frame = 0;
+  const tickSoon = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; tick(); }); };
   const owner = (s = U.share) => ({ headers: s && s.owner_key ? { "X-Owner-Key": s.owner_key } : {} });
   const url = (suffix = "", s = U.share) => `/api/v1/shares/${encodeURIComponent(s.id)}${suffix}`;
   U.live = () => U.files.filter((f) => f.status !== "removed");
@@ -768,7 +771,7 @@ function uploader({ reverseToken = null, existing = null, maxBytes = Infinity, a
       removing: l.filter((f) => f.status === "removing").length,
       held: l.length - eligible.length,
       bytes: l.reduce((a, f) => a + f.file.size, 0),
-      sent: l.reduce((a, f) => a + (f.status === "done" ? f.file.size : (f.file.size * f.pct) / 100), 0),
+      sent: l.reduce((a, f) => a + (f.status === "done" ? f.file.size : f.status === "uploading" ? f.sent || 0 : 0), 0),
       // Progress counts only files that can go up: one held back by the size limit would stall the bar.
       eligibleBytes: eligible.reduce((a, f) => a + f.file.size, 0),
       eligibleCount: eligible.length,
@@ -780,7 +783,7 @@ function uploader({ reverseToken = null, existing = null, maxBytes = Infinity, a
   const uploadOne = async (f) => {
     f.status = "uploading"; changed();
     try {
-      const stored = await sendFile(url("/files"), f, { ...owner(), chunk, progress: changed, stop: () => f.status === "removed" });
+      const stored = await sendFile(url("/files"), f, { ...owner(), chunk, progress: changed, tick: tickSoon, stop: () => f.status === "removed" });
       // Removed mid-upload: a finished file is deleted; a partial one is dropped by the server.
       if (f.status === "removed") { if (stored) await dropRemote(f); return; }
       f.status = "done";
@@ -859,14 +862,18 @@ function uploader({ reverseToken = null, existing = null, maxBytes = Infinity, a
  * stopped part-way (x.id set) resumes where the server has it, so no partial is left behind.
  * Returns true once the server stored the file, false when `stop()` ended it early.
  */
-async function sendFile(filesUrl, x, { headers = {}, chunk, progress = () => {}, stop = () => false }) {
+async function sendFile(filesUrl, x, { headers = {}, chunk, progress = () => {}, tick = () => {}, stop = () => false }) {
   let offset = x.id ? x.received : 0, resynced = false;
+  const at = (bytes) => { x.sent = bytes; x.pct = x.file.size ? Math.floor((bytes / x.file.size) * 100) : 100; };
   for (;;) {
     const part = x.file.slice(offset, offset + chunk);
     const q = new URLSearchParams({ name: x.file.name, offset: String(offset), final: String(offset + part.size >= x.file.size) });
     if (x.id) q.set("file_id", x.id);
     let r;
-    try { r = await api("PUT", `${filesUrl}?${q}`, part, { headers }); }
+    try {
+      const base = offset;
+      r = await putWithProgress(`${filesUrl}?${q}`, part, headers, (loaded) => { at(base + loaded); tick(); });
+    }
     catch (e) {
       // An interrupted chunk may have been partly stored: continue from what the server has.
       if (e.code !== "unexpected_offset" || resynced || !e.data || typeof e.data.expected_offset !== "number") throw e;
@@ -875,11 +882,68 @@ async function sendFile(filesUrl, x, { headers = {}, chunk, progress = () => {},
     }
     resynced = false;
     x.id = r.file_id; offset = x.received = r.received_bytes;
-    x.pct = x.file.size ? Math.round((offset / x.file.size) * 100) : 100;
+    at(offset);
     progress();
     if (r.complete) return true;
     if (stop()) return false;
   }
+}
+
+/**
+ * PUT with upload progress, which fetch can't report: `progress(bytesSent)` fires as the body goes
+ * out. Answers and errors have the same shape as api()'s.
+ */
+function putWithProgress(path, body, headers, progress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("PUT", path);
+    if (S.token) x.setRequestHeader("Authorization", "Bearer " + S.token);
+    for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
+    x.upload.onprogress = (e) => progress(e.loaded);
+    x.onload = () => {
+      let data = null;
+      try { data = x.responseText ? JSON.parse(x.responseText) : null; } catch { data = { message: x.responseText }; }
+      if (x.status >= 200 && x.status < 300) return resolve(data);
+      const err = new Error((data && data.message) || x.statusText);
+      Object.assign(err, { status: x.status, code: data && data.error, data });
+      if (x.status === 401 && S.token) signOutLocal();
+      reject(err);
+    };
+    x.onerror = x.onabort = () => reject(new TypeError("Network error"));
+    x.send(body);
+  });
+}
+/** Moves the bars and percentages of files being uploaded, without redrawing the rows. */
+function tickUploadRows(root, U) {
+  U.files.forEach((f, n) => {
+    if (f.status !== "uploading") return;
+    const row = $(`.frow[data-n="${n}"]`, root);
+    if (!row) return;
+    const bar = $(".bar > div", row), pct = $(".meta.pct", row);
+    if (bar) bar.style.width = f.pct + "%";
+    if (pct) pct.textContent = f.pct + "%";
+  });
+}
+/** The server's host for display in a narrow field: long ones keep their end ("…files.acme-corp.com"). */
+function shortHost(max = 24) {
+  const host = baseHost();
+  return host.length > max ? "…" + host.slice(-(max - 1)) : host;
+}
+/**
+ * Upload progress: a head line and a bar. The bar element is kept between calls, so its width
+ * animates instead of jumping (progress arrives many times a second).
+ */
+function renderStatus(el, status) {
+  el.hidden = !status;
+  if (!status) return;
+  if (!$(".bar", el)) el.innerHTML = `<div class="status-head"><span class="left"></span><span class="right ellipsis"></span></div><div class="bar thick"><div></div></div>`;
+  const head = $(".status-head", el), right = $(".right", head);
+  head.classList.toggle("bad", !!status.bad);
+  setHTML($(".left", head), (status.icon ? I(status.icon) : "") + h(status.text));
+  right.textContent = status.right;
+  right.title = status.right;
+  $(".bar", el).classList.toggle("done", !!status.done);
+  $(".bar > div", el).style.width = status.pct + "%";
 }
 
 /** "Q3 Board Pack.pdf" -> "q3-board-pack": a readable link to suggest. */
@@ -934,7 +998,7 @@ function uploadRows(U, { guest = false } = {}) {
       : f.status === "failed" ? `<span class="meta">${size(f.file.size)}</span>`
       : `<span class="meta">${held ? "Not uploaded" : "Waiting"} · ${size(f.file.size)}</span>`;
     const pct = f.status === "done" ? 100 : f.status === "uploading" ? f.pct : 0;
-    return `<div class="frow ${f.status === "failed" ? "failed" : ""} ${f.status === "removing" ? "removing" : ""}">${fileIcon({ name, mime: f.file.type })}
+    return `<div class="frow ${f.status === "failed" ? "failed" : ""} ${f.status === "removing" ? "removing" : ""}" data-n="${n}">${fileIcon({ name, mime: f.file.type })}
       <div class="body"><div class="top"><span class="name" title="${h(name)}">${h(name)}</span>${meta}</div>
         ${f.status === "failed" ? `<div class="spread"><div class="err">${I("circle-alert")}<span>${h(f.error)}</span></div>
           <button type="button" class="btn tertiary sm" data-retry="${n}">${I("rotate-cw")}Retry</button></div>`
@@ -1021,8 +1085,9 @@ function uploadPage(app) {
       </div>
       <aside class="card up-side" id="side" aria-label="Your link">
         <div class="overline">Your link</div>
-        <div class="field link-field"><label for="o-link">How the link ends<span class="optional">(optional)</span></label>
-          <div class="prefix-input" id="o-link-box"><span>${h(baseHost())}/s/</span><input id="o-link" placeholder="random" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="off"></div>
+        <div class="field link-field">
+          <label class="link-input" id="o-link-box"><span class="host" title="${h(baseHost())}/s/">${h(shortHost())}/s/</span><input id="o-link" aria-label="End of the link"
+            placeholder="random" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="off"><span class="cue" aria-hidden="true">${I("pencil")}</span></label>
           <div class="avail"><span id="o-link-hint"></span><span class="state" id="o-link-state" aria-live="polite"></span></div>
           <div class="msg" id="o-link-msg"></div></div>
         <div class="status" id="side-status"></div>
@@ -1037,16 +1102,13 @@ function uploadPage(app) {
   let linkCheck = { value: "", state: "" };
   const on = (k) => { const t = $("#t-" + k); return !!t && t.checked; };
   const val = (k, id) => (on(k) ? $(id).value.trim() : "");
-  const U = uploader({ maxBytes: max, alive: () => card.isConnected, changed: () => draw() });
+  const U = uploader({ maxBytes: max, alive: () => card.isConnected, changed: () => draw(), tick: () => { if (card.isConnected) { tickUploadRows($("#files"), U); drawSide(); } } });
 
   // The button is created once and only its content changes: re-creating it between mousedown and
   // mouseup (a field's `change` fires then) would swallow the click.
   const drawSide = () => {
     const st = U.stats(), status = uploadStatus(U), over = overLimitText(U);
-    setHTML($("#side-status"), status ? `<div class="status-head ${status.bad ? "bad" : ""}"><span class="left">${status.icon ? I(status.icon) : ""}${h(status.text)}</span>
-      <span class="right ellipsis" title="${h(status.right)}">${h(status.right)}</span></div>
-      <div class="bar thick ${status.done ? "done" : ""}"><div style="width:${status.pct}%"></div></div>` : "");
-    $("#side-status").hidden = !status;
+    renderStatus($("#side-status"), status);
     const exp = $("#o-exp").value, pw = val("pw", "#o-pw"), views = Number(val("views", "#o-views")) || 0, rcpt = $("#o-rcpt") ? $("#o-rcpt").value.trim() : "";
     setHTML($("#side-facts"), `
       <li>${on("pw") ? I("lock") + "Password protected" : I("globe") + "Anyone with the link"}</li>
@@ -1082,18 +1144,22 @@ function uploadPage(app) {
     const s = slugify(from);
     return s.length >= 3 ? s : "";
   };
+  // The field reads as the link itself. Empty, it shows the random link the share gets (its id, once
+  // the first file has started); typing replaces the end.
   const drawLink = () => {
     const input = $("#o-link"), v = input.value.trim(), sug = suggestion();
+    input.placeholder = U.share ? U.share.id : "random";
     const s = v && linkCheck.value === v ? linkCheck.state : "";
     const state = $("#o-link-state");
     state.className = "state " + (s === "free" ? "ok" : s === "taken" || s === "bad" ? "bad" : "");
     setHTML(state, s === "free" ? I("circle-check") + "Available" : s === "taken" ? I("circle-x") + "Already taken"
-      : s === "bad" ? I("circle-x") + "Use 3–64 letters, numbers or dashes" : s === "checking" ? "Checking…" : "");
+      : s === "bad" ? I("circle-x") + "3–64 letters, numbers or dashes" : s === "checking" ? "Checking…" : "");
     // Readable links are easier to guess than random ones: suggest one, never fill it in unasked.
-    setHTML($("#o-link-hint"), v ? "Letters, numbers and dashes"
-      : `Random if empty${sug ? ` · <button type="button" class="text-link" data-suggest="${h(sug)}">Use “${h(sug)}”</button>` : ""}`);
-    const use = $("[data-suggest]", $("#side"));
-    if (use) use.onclick = () => { input.value = use.dataset.suggest; checkLink(); input.focus(); };
+    setHTML($("#o-link-hint"), v ? `<button type="button" class="text-link" data-random>Use a random link</button>`
+      : `Random. Type to choose the end${sug ? `, or <button type="button" class="text-link" data-suggest="${h(sug)}">use “${h(sug)}”</button>` : ""}.`);
+    const use = $("[data-suggest]", $("#side")), rnd = $("[data-random]", $("#side"));
+    if (use) use.onclick = () => { input.value = use.dataset.suggest; checkLink(); };
+    if (rnd) rnd.onclick = () => { input.value = ""; checkLink(); };
     if (s === "taken" || s === "bad") $("#o-link-box").setAttribute("data-invalid", ""); else $("#o-link-box").removeAttribute("data-invalid");
   };
   const draw = () => {
@@ -1235,7 +1301,8 @@ async function reverseUploadPage(app, token) {
         <div class="tail">No account needed. Your files go to ${h(first)}'s Received list.</div></div>
     </div></div>`;
   const card = $("#card");
-  const U = uploader({ reverseToken: token, maxBytes: info.max_share_size, alive: () => card.isConnected, changed: () => draw() });
+  const U = uploader({ reverseToken: token, maxBytes: info.max_share_size, alive: () => card.isConnected, changed: () => draw(),
+    tick: () => { if (card.isConnected) tickUploadRows($("#files"), U); } });
   const draw = () => {
     if (!card.isConnected) return;
     $("#files").innerHTML = uploadRows(U, { guest: true });
@@ -1932,11 +1999,13 @@ function editFiles(s, done) {
         const chunk = Number(S.info["shares.chunk_size"]) || 10_000_000;
         const url = `/api/v1/shares/${encodeURIComponent(s.id)}`;
         const applied = { added: 0, removed: 0 };
+        let frame = 0;
+        const drawSoon = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; draw(); }); };
         const addAll = async () => {
           for (const x of adding.filter((y) => y.status !== "done")) {
             x.status = "uploading"; draw();
             try {
-              await sendFile(`${url}/files`, x, { chunk, progress: draw }); // a retried file resumes
+              await sendFile(`${url}/files`, x, { chunk, progress: draw, tick: drawSoon }); // a retried file resumes
               x.status = "done";
             } catch (e) {
               x.status = "failed"; x.error = e.status ? e.message : "Upload failed. Check your connection.";

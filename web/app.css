@@ -425,7 +425,7 @@ input[type=color] { width: 40px; height: 40px; padding: 3px; border-radius: 6px;
 .frow.removing .name { text-decoration: line-through; color: var(--text-muted); }
 .frow.removing .file-icon { opacity: .5; }
 .bar { height: 4px; border-radius: 2px; background: var(--surface-subtle); overflow: hidden; }
-.bar > div { height: 100%; background: var(--primary); border-radius: 2px; transition: width .2s; }
+.bar > div { height: 100%; background: var(--primary); border-radius: 2px; transition: width .25s linear; }
 .bar.done > div { background: var(--success); }
 .bar.thick { height: 6px; border-radius: 3px; }
 
@@ -572,10 +572,22 @@ h1[tabindex="-1"]:focus { outline: none; }
 .up-main { gap: 20px; }
 .up-side { position: sticky; top: 84px; gap: 16px; }
 .up-side .facts { padding-top: 16px; border-top: 1px solid var(--border); }
-/* The side card is narrow: the host sits on its own line above what you type. */
-.up-side .prefix-input { flex-direction: column; height: auto; }
-.up-side .prefix-input span { height: 30px; border-right: 0; border-bottom: 1px solid var(--border); }
-.up-side .prefix-input input { height: 40px; }
+/* The link field reads as the link: host in grey, then the end you can type over (placeholder: the random end). */
+.link-input {
+  display: flex; align-items: center; height: 42px; padding: 0 10px 0 12px; border: 1px solid var(--control-border); border-radius: 6px;
+  background: var(--surface); cursor: text; font: 400 13px/20px var(--mono);
+}
+.field > .link-input { font-weight: 400; } /* it's a label element: not the bold field-label style */
+.link-input .host { flex: none; color: var(--text-muted); white-space: nowrap; }
+.link-input input { flex: 1; min-width: 0; height: 40px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text); font: 600 13px/20px var(--mono); box-shadow: none !important; }
+.link-input input::placeholder { color: var(--text-subtle); font-weight: 400; }
+.link-input .cue { flex: none; display: flex; color: var(--text-subtle); }
+.link-input .cue .i { width: 14px; height: 14px; }
+.link-input:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px var(--focus-ring); }
+.link-input:focus-within .cue { visibility: hidden; }
+.link-input:has(input:not(:placeholder-shown)) .cue { display: none; }
+.link-input[data-invalid], .link-input:has(input[aria-invalid="true"]) { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-ring); }
+.link-field .avail { align-items: flex-start; }
 .text-link { padding: 0; border: 0; background: none; color: var(--primary-text); font: inherit; font-weight: 600; cursor: pointer; }
 @media (hover: hover) { .text-link:hover { text-decoration: underline; text-underline-offset: 2px; } }
 .up-side .status-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }

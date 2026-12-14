@@ -71,7 +71,7 @@ With `files`, the share is completed immediately. Without them it stays open for
 
 ## Managing
 
-- PATCH /api/v1/shares/{{id}} {{name, description, expiration, metadata, password, max_views}}
+- PATCH /api/v1/shares/{{id}} {{name, description, expiration, metadata, password, max_views, recipients (before completing)}}
 - DELETE /api/v1/shares/{{id}}
 - POST /api/v1/reverse-shares {{"name": "Send me your logs", "expiration": "3d", "max_uses": 1}} -> link people upload to
 - GET /api/v1/reverse-shares -> upload links with the shares received

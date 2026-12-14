@@ -380,6 +380,8 @@ struct UpdateShare {
     metadata: Option<Value>,
     password: Option<String>,
     max_views: Option<i64>,
+    /// Who gets the link by email when the share is completed; only before that.
+    recipients: Option<Vec<String>>,
 }
 
 async fn update_share(
@@ -418,6 +420,12 @@ async fn update_share(
     }
     if let Some(v) = b.max_views {
         share.max_views = (v > 0).then_some(v);
+    }
+    if let Some(r) = b.recipients {
+        if share.completed {
+            return Err(ApiError::bad("share_completed", "Recipients are emailed when a share is completed; this one already is"));
+        }
+        state.db.set_recipients(&id, &shares::clean_recipients(&state, &r)?)?;
     }
     state.db.update_share(&share)?;
     let files = state.db.files(&id)?;

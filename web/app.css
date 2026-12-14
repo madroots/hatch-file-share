@@ -64,7 +64,8 @@ h3 { font-size: 16px; margin: 0 0 8px; }
 .btn:active { transform: translateY(1px); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.secondary { background: var(--panel2); color: var(--text); border-color: var(--line); }
-.btn.ghost { background: transparent; color: var(--muted); border-color: var(--line); }
+.btn.ghost { background: transparent; color: var(--text); border-color: var(--line); }
+.btn.ghost:hover { background: var(--panel2); }
 .btn.danger { background: transparent; color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
 .btn.small { padding: 6px 11px; font-size: 13px; border-radius: 8px; }
 .btn.big { padding: 13px 26px; font-size: 16px; }

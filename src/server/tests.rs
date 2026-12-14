@@ -194,6 +194,32 @@ async fn password_and_view_limit_protect_shares() {
     assert_eq!(s.get(&file, Some(&admin)).await.status, StatusCode::OK);
 }
 
+/// The web upload page uploads into a draft first and applies the options when publishing.
+#[tokio::test]
+async fn draft_shares_take_options_until_completed() {
+    let s = Server::new();
+    let admin = s.admin().await;
+    s.json("PATCH", "/api/v1/admin/settings", Some(&admin), json!({ "email.recipients_enabled": "true" })).await;
+    let r = s.json("POST", "/api/v1/shares", Some(&admin), json!({})).await;
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let url = format!("/api/v1/shares/{id}");
+    s.send("PUT", &format!("{url}/files?name=a.txt&offset=0&final=true"), Some(&admin), &[], "abc").await;
+
+    let r = s.json("PATCH", &url, Some(&admin), json!({ "name": "Q3", "max_views": 3, "recipients": ["not-an-email"] })).await;
+    assert_eq!(r.error(), "bad_email", "{}", r.text());
+    let r = s.json("PATCH", &url, Some(&admin), json!({ "name": "Q3", "max_views": 3, "recipients": ["ana@example.com"] })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["recipients"], json!(["ana@example.com"]));
+
+    let r = s.send("POST", &format!("{url}/complete"), Some(&admin), &[], Body::empty()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!((r.json()["name"].as_str(), r.json()["max_views"].as_i64()), (Some("Q3"), Some(3)));
+
+    // Recipients were emailed on completion; changing them afterwards would do nothing.
+    let r = s.json("PATCH", &url, Some(&admin), json!({ "recipients": ["bo@example.com"] })).await;
+    assert_eq!(r.error(), "share_completed", "{}", r.text());
+}
+
 #[tokio::test]
 async fn agent_uploads_with_one_request_and_reads_text_in_slices() {
     let s = Server::new();

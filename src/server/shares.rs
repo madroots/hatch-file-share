@@ -141,15 +141,7 @@ pub async fn create_share(state: &State, caller: &Caller, input: CreateShareInpu
         exp
     };
 
-    let recipients: Vec<String> = input.recipients.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
-    if !recipients.is_empty() && !state.flag("email.recipients_enabled") {
-        return Err(ApiError::bad("email_disabled", "Emailing recipients is turned off on this server"));
-    }
-    for r in &recipients {
-        if !r.contains('@') {
-            return Err(ApiError::bad("bad_email", format!("'{r}' is not an email address")));
-        }
-    }
+    let recipients = clean_recipients(state, &input.recipients)?;
     let metadata = match input.metadata {
         None | Some(Value::Null) => json!({}),
         Some(v @ Value::Object(_)) => {
@@ -192,6 +184,18 @@ pub async fn create_share(state: &State, caller: &Caller, input: CreateShareInpu
     }
     let share = if auto_complete { complete_share(state, &share.id).await? } else { share };
     Ok((share, owner_key))
+}
+
+/// Trimmed recipient addresses; fails when emailing recipients is off or an address is malformed.
+pub fn clean_recipients(state: &AppState, list: &[String]) -> ApiResult<Vec<String>> {
+    let recipients: Vec<String> = list.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
+    if !recipients.is_empty() && !state.flag("email.recipients_enabled") {
+        return Err(ApiError::bad("email_disabled", "Emailing recipients is turned off on this server"));
+    }
+    if let Some(r) = recipients.iter().find(|r| !r.contains('@')) {
+        return Err(ApiError::bad("bad_email", format!("'{r}' is not an email address")));
+    }
+    Ok(recipients)
 }
 
 // ---------------------------------------------------------------- permissions

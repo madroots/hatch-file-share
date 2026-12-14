@@ -365,6 +365,15 @@ impl Db {
         }
         tx.commit()
     }
+    pub fn set_recipients(&self, share_id: &str, recipients: &[String]) -> DbResult<()> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM share_recipients WHERE share_id = ?1", [share_id])?;
+        for r in recipients {
+            tx.execute("INSERT INTO share_recipients(share_id, email) VALUES(?1, ?2)", params![share_id, r])?;
+        }
+        tx.commit()
+    }
     pub fn share(&self, id: &str) -> DbResult<Option<Share>> {
         self.c()
             .query_row(&format!("SELECT {SHARE_COLS} FROM shares WHERE id = ?1"), [id], share_row)

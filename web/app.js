@@ -310,27 +310,115 @@ function uploadPage(app, reverse) {
       <label for="o-desc">Message <span class="hint">(optional)</span></label><textarea id="o-desc" placeholder="Shown on the share page"></textarea>
       <details class="more"><summary>More options</summary>
         <div class="cols">
-          <div><label for="o-id">Custom link <span class="hint">(optional)</span></label><input id="o-id" placeholder="e.g. q3-report"></div>
+          <div><label for="o-id">Custom link <span class="hint">(set before adding files)</span></label><input id="o-id" placeholder="e.g. q3-report"></div>
           <div><label for="o-pw">Password <span class="hint">(optional)</span></label><input id="o-pw" type="password" autocomplete="new-password"></div>
           <div><label for="o-views">View limit <span class="hint">(optional)</span></label><input id="o-views" type="number" min="1" placeholder="Unlimited"></div>
           ${i["email.recipients_enabled"] ? `<div><label for="o-rcpt">Email the link to <span class="hint">(comma separated)</span></label><input id="o-rcpt" placeholder="ana@example.com"></div>` : ""}
         </div>
       </details>`}
-      <div class="row end" style="margin-top:20px"><button class="btn big" id="go" disabled>Upload</button></div>
+      <div class="row end" style="margin-top:20px"><span class="muted small" id="up-status"></span><button class="btn big" id="go" disabled>${reverse ? "Send files" : "Create share"}</button></div>
     </div>`;
-  const files = [];
+  // Files upload as soon as they are added, into a draft share; the button then applies the
+  // options and publishes it. Drafts nobody finishes are removed by the server's hourly clean-up.
+  const goLabel = reverse ? "Send files" : "Create share";
+  const card = $(".card", app);
+  const chunk = Number(i["shares.chunk_size"]) || 10_000_000;
+  const files = []; // { file, pct, status: queued | uploading | done | failed | removed, id, error }
+  let share = null, running = null, finishing = false, startError = null;
+  const live = () => files.filter((f) => f.status !== "removed");
+  const val = (id) => { const el = $(id); return el ? el.value.trim() : ""; };
+  const owner = (s = share) => ({ headers: { "X-Owner-Key": s.owner_key } });
+  const shareApi = (suffix = "", s = share) => `/api/v1/shares/${encodeURIComponent(s.id)}${suffix}`;
+
   const drawFiles = () => {
-    const total = files.reduce((a, f) => a + f.file.size, 0);
-    $("#files").innerHTML = files.map((f, n) => `
+    if (!card.isConnected) return;
+    const list = live();
+    const total = list.reduce((a, f) => a + f.file.size, 0);
+    $("#files").innerHTML = files.map((f, n) => f.status === "removed" ? "" : `
       <div class="file"><div class="ext">${h(ext(f.file.name))}</div>
-        <div class="name">${h(f.file.name)}<div class="progress"><div id="p${n}" style="width:${f.pct || 0}%"></div></div></div>
-        <div class="meta">${size(f.file.size)}</div>
-        <button class="btn ghost small" data-rm="${n}" aria-label="Remove">✕</button></div>`).join("") +
-      (files.length ? `<div class="muted small">${files.length} file${files.length > 1 ? "s" : ""}, ${size(total)}${total > maxSize ? ` — <b style="color:var(--bad)">over the ${size(maxSize)} limit</b>` : ""}</div>` : "");
-    $("#go").disabled = !files.length || total > maxSize;
-    $$("[data-rm]").forEach((b) => (b.onclick = () => { files.splice(Number(b.dataset.rm), 1); drawFiles(); }));
+        <div class="name">${h(f.file.name)}<div class="progress"><div id="p${n}" style="width:${f.pct}%"></div></div>
+          ${f.status === "failed" ? `<div class="small" style="color:var(--bad);white-space:normal">${h(f.error)} <button class="btn ghost small" data-retry="${n}">Retry</button></div>` : ""}</div>
+        <div class="meta">${f.status === "done" ? "✓ " : ""}${size(f.file.size)}</div>
+        <button class="btn ghost small" data-rm="${n}" aria-label="Remove ${h(f.file.name)}">✕</button></div>`).join("") +
+      (list.length ? `<div class="muted small">${list.length} file${list.length > 1 ? "s" : ""}, ${size(total)}${total > maxSize ? ` — <b style="color:var(--bad)">over the ${size(maxSize)} limit</b>` : ""}</div>` : "");
+    const done = list.filter((f) => f.status === "done").length, failed = list.filter((f) => f.status === "failed").length;
+    $("#up-status").textContent = !list.length ? ""
+      : !share && startError && !running ? `Upload paused: ${startError.message}`
+      : failed ? `${failed} failed`
+      : done < list.length ? `Uploading… ${done} of ${list.length} done` : "All files uploaded";
+    if (!finishing) $("#go").disabled = !list.length || total > maxSize;
+    $$("[data-rm]", card).forEach((b) => (b.onclick = () => remove(files[Number(b.dataset.rm)])));
+    $$("[data-retry]", card).forEach((b) => (b.onclick = () => {
+      Object.assign(files[Number(b.dataset.retry)], { status: "queued", pct: 0, id: "", error: "" });
+      drawFiles(); start();
+    }));
   };
-  const add = (list) => { for (const f of list) files.push({ file: f, pct: 0 }); drawFiles(); };
+
+  // The link id is fixed when the draft is created, so the custom link field locks while files exist.
+  const lockLink = () => { const el = $("#o-id"); if (el) { el.dataset.typed = el.value; el.value = share.id; el.readOnly = true; } };
+  const unlockLink = () => { const el = $("#o-id"); if (el) { el.value = el.dataset.typed || ""; el.readOnly = false; } };
+
+  const dropRemote = (f, s = share) =>
+    api("DELETE", shareApi(`/files/${encodeURIComponent(f.id)}`, s), undefined, owner(s)).catch((e) => toast(e.message, "bad"));
+
+  const uploadOne = async (f) => {
+    f.status = "uploading"; drawFiles();
+    let offset = 0;
+    try {
+      do {
+        const part = f.file.slice(offset, offset + chunk);
+        const q = new URLSearchParams({ name: f.file.name, offset: String(offset), final: String(offset + part.size >= f.file.size) });
+        if (f.id) q.set("file_id", f.id);
+        const r = await api("PUT", shareApi(`/files?${q}`), part, owner());
+        f.id = r.file_id; offset = r.received_bytes;
+        f.pct = f.file.size ? Math.round((offset / f.file.size) * 100) : 100;
+        const bar = $("#p" + files.indexOf(f)); if (bar) bar.style.width = f.pct + "%";
+      } while (offset < f.file.size && f.status !== "removed");
+      // Removed mid-upload: a finished file is deleted; a partial one is dropped when the share completes.
+      if (f.status === "removed") { if (offset >= f.file.size) await dropRemote(f); return; }
+      f.status = "done";
+    } catch (e) {
+      if (f.status !== "removed") Object.assign(f, { status: "failed", error: e.message });
+    }
+    drawFiles();
+  };
+
+  const pump = async () => {
+    try {
+      if (!share) {
+        share = await api("POST", "/api/v1/shares", { id: val("#o-id") || undefined, reverse_share_token: reverse ? reverse.token : undefined });
+        lockLink();
+      }
+      startError = null;
+      let f;
+      while (card.isConnected && (f = files.find((x) => x.status === "queued"))) await uploadOne(f);
+    } catch (e) {
+      startError = e; // e.g. the custom link is taken: files stay queued until the next attempt
+      if (!finishing) toast(e.message, "bad");
+    }
+  };
+  // One upload loop at a time.
+  const start = () => running || (running = pump().finally(async () => { running = null; await discardIfEmpty(); drawFiles(); }));
+
+  const discardIfEmpty = async () => {
+    if (!share || running || finishing || live().length) return;
+    const s = share;
+    share = null; unlockLink();
+    await api("DELETE", shareApi("", s), undefined, owner(s)).catch(() => {});
+  };
+
+  const remove = (f) => {
+    const was = f.status;
+    f.status = "removed"; drawFiles();
+    if (was === "done") dropRemote(f).then(discardIfEmpty); else discardIfEmpty();
+  };
+
+  const add = (list) => {
+    for (const f of list) files.push({ file: f, pct: 0, status: "queued", id: "", error: "" });
+    drawFiles(); start();
+  };
+  const idInput = $("#o-id");
+  if (idInput) idInput.onchange = () => { if (!share && files.some((f) => f.status === "queued")) start(); };
   const drop = $("#drop"), picker = $("#picker");
   drop.onclick = () => picker.click();
   drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); picker.click(); } };
@@ -339,47 +427,35 @@ function uploadPage(app, reverse) {
   drop.ondragleave = () => drop.classList.remove("over");
   drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); add(e.dataTransfer.files); };
 
+  // Waits for uploads still running, then applies the options and publishes the share.
+  // On errors the draft stays, so fixing an option and clicking again does not re-upload.
   $("#go").onclick = async () => {
     const btn = $("#go");
-    btn.disabled = true; btn.textContent = "Uploading…";
-    const val = (id) => { const el = $(id); return el ? el.value.trim() : ""; };
-    const body = {
-      name: val("#o-name") || undefined,
-      description: val("#o-desc") || undefined,
-      expiration: reverse ? undefined : val("#o-exp") || undefined,
-      id: val("#o-id") || undefined,
-      password: val("#o-pw") || undefined,
-      max_views: Number(val("#o-views")) || undefined,
-      recipients: val("#o-rcpt") ? val("#o-rcpt").split(",").map((s) => s.trim()).filter(Boolean) : [],
-      reverse_share_token: reverse ? reverse.token : undefined,
-    };
-    let share;
+    finishing = true; btn.disabled = true; btn.textContent = "Finishing upload…";
     try {
-      share = await api("POST", "/api/v1/shares", body);
-      const chunk = Number(i["shares.chunk_size"]) || 10_000_000;
-      for (let n = 0; n < files.length; n++) {
-        const f = files[n].file;
-        let offset = 0, fileId = "";
-        do {
-          const part = f.slice(offset, offset + chunk);
-          const last = offset + part.size >= f.size;
-          const q = new URLSearchParams({ name: f.name, offset: String(offset), final: String(last) });
-          if (fileId) q.set("file_id", fileId);
-          const r = await api("PUT", `/api/v1/shares/${encodeURIComponent(share.id)}/files?${q}`, part, { headers: { "X-Owner-Key": share.owner_key } });
-          fileId = r.file_id;
-          offset = r.received_bytes;
-          files[n].pct = f.size ? Math.round((offset / f.size) * 100) : 100;
-          const bar = $("#p" + n); if (bar) bar.style.width = files[n].pct + "%";
-        } while (offset < f.size);
+      await start(); // creates the draft if that failed before, uploads anything queued
+      while (running) await running; // files dropped meanwhile
+      if (!share) throw startError || new Error("The upload could not start");
+      if (live().some((f) => f.status === "failed")) throw new Error("Some files failed to upload: retry or remove them first");
+      const patch = {};
+      if (!simplified) {
+        patch.name = val("#o-name");
+        patch.description = val("#o-desc");
+        if (!reverse && val("#o-exp")) patch.expiration = val("#o-exp");
+        if (val("#o-pw")) patch.password = val("#o-pw");
+        if (Number(val("#o-views"))) patch.max_views = Number(val("#o-views"));
+        if (val("#o-rcpt")) patch.recipients = val("#o-rcpt").split(",").map((s) => s.trim()).filter(Boolean);
       }
-      const done = await api("POST", `/api/v1/shares/${encodeURIComponent(share.id)}/complete`, undefined, { headers: { "X-Owner-Key": share.owner_key } });
+      btn.textContent = reverse ? "Sending…" : "Creating share…";
+      if (Object.keys(patch).length) await api("PATCH", shareApi(), patch, owner());
+      const done = await api("POST", shareApi("/complete"), undefined, owner());
       done.owner_key = share.owner_key;
       showDone(app, done, reverse);
+      return;
     } catch (e) {
       toast(e.message, "bad");
-      if (share) { try { await api("DELETE", `/api/v1/shares/${encodeURIComponent(share.id)}`, undefined, { headers: { "X-Owner-Key": share.owner_key } }); } catch {} }
-      btn.disabled = false; btn.textContent = "Upload";
     }
+    finishing = false; btn.textContent = goLabel; drawFiles();
   };
 }
 
@@ -461,7 +537,7 @@ function drawShare(app, s, tok) {
           <div class="file"><div class="ext">${h(ext(f.name))}</div>
             <div class="name">${h(f.name)}<div class="muted small">${h(f.mime)}</div></div>
             <div class="meta">${size(f.size)}</div>
-            <div class="row actions"><a class="btn ghost small" href="${h(withTok(f.view_url))}" target="_blank" rel="noopener">Open</a>
+            <div class="row actions"><a class="btn secondary small" href="${h(withTok(f.view_url))}" target="_blank" rel="noopener" title="Open in a new tab">Open ↗</a>
             <a class="btn small" href="${h(withTok(f.download_url))}">Download</a></div></div>`).join("")}
       </div>
     </div>`;

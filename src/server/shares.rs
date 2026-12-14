@@ -492,15 +492,60 @@ async fn files_changed(state: &State, id: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// Zip builds running per share, so a retry doesn't start a second build beside a running one.
+static ZIP_BUILDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> = std::sync::LazyLock::new(Default::default);
+
+/// Counts one running build; dropping it (also when the build panics) ends the count.
+struct Building(String);
+
+impl Building {
+    fn start(id: &str) -> Self {
+        *ZIP_BUILDS.lock().unwrap_or_else(|e| e.into_inner()).entry(id.to_string()).or_default() += 1;
+        Building(id.to_string())
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        let mut builds = ZIP_BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = builds.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                builds.remove(&self.0);
+            }
+        }
+    }
+}
+
+fn spawn_zip(state: &State, id: &str) {
+    let st = state.clone();
+    let building = Building::start(id);
+    tokio::spawn(async move {
+        if let Err(e) = build_zip(&st, &building.0).await {
+            tracing::warn!("zip for {} failed: {e:#}", building.0);
+        }
+    });
+}
+
+/// Someone who can open the share asks for its zip again, e.g. after a build failed. Nothing
+/// happens when it is ready or a build is already running.
+pub fn retry_zip(state: &State, share: &Share) -> ApiResult<()> {
+    if !state.flag("shares.zip_enabled") {
+        return Err(ApiError::bad("zip_disabled", "Downloading all files as one zip is turned off on this server"));
+    }
+    if !share.completed || state.db.files(&share.id)?.len() < 2 {
+        return Err(ApiError::bad("zip_not_needed", "Only finished shares with more than one file have a zip"));
+    }
+    if share.zip_ready || ZIP_BUILDS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&share.id) {
+        return Ok(());
+    }
+    spawn_zip(state, &share.id);
+    Ok(())
+}
+
 fn start_jobs(state: &State, id: &str, file_count: usize) {
     if file_count > 1 && state.flag("shares.zip_enabled") {
-        let st = state.clone();
-        let sid = id.to_string();
-        tokio::spawn(async move {
-            if let Err(e) = build_zip(&st, &sid).await {
-                tracing::warn!("zip for {sid} failed: {e:#}");
-            }
-        });
+        spawn_zip(state, id);
     }
     if state.flag("scan.enabled") {
         let st = state.clone();

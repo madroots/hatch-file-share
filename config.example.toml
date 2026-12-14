@@ -42,7 +42,7 @@
 # max_size = 1000000000
 # Upload chunk size (bytes) (web). Clients split big files into chunks of this size.
 # chunk_size = 10000000
-# Offer 'download all' zip (web). Builds a zip of every share with more than one file.
+# Offer “Download all” ZIP (web). Builds a zip of every share with more than one file.
 # zip_enabled = true
 # Zip compression (0-9) (web). Higher is smaller but slower.
 # zip_level = 6

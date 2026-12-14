@@ -282,6 +282,34 @@ async fn finished_shares_gain_and_lose_files_but_keep_one() {
 }
 
 #[tokio::test]
+async fn zip_can_be_requested_again_by_anyone_who_can_open_the_share() {
+    let s = Server::new();
+    let admin = s.admin().await;
+    let two = json!({ "password": "pw-1234", "files": [{ "name": "a.txt", "content": "a" }, { "name": "b.txt", "content": "b" }] });
+    let id = s.json("POST", "/api/v1/shares", Some(&admin), two).await.json()["id"].as_str().unwrap().to_string();
+    let zip = format!("/api/v1/shares/{id}/zip");
+
+    // Without the password the share can't be opened, so its zip can't be rebuilt either.
+    assert_eq!(s.send("POST", &zip, None, &[], Body::empty()).await.error(), "share_token_required");
+    let tok = s.json("POST", &format!("/api/v1/shares/{id}/token"), None, json!({ "password": "pw-1234" })).await.json()["token"].as_str().unwrap().to_string();
+    let r = s.send("POST", &zip, None, &[("x-share-token", &tok)], Body::empty()).await;
+    assert!(matches!(r.status, StatusCode::OK | StatusCode::ACCEPTED), "{}", r.text());
+    let mut ready = false;
+    for _ in 0..50 {
+        if s.get(&format!("/api/v1/shares/{id}"), Some(&admin)).await.json()["zip_url"].is_string() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    assert!(ready, "the zip was never built");
+
+    let one = s.json("POST", "/api/v1/shares", Some(&admin), json!({ "files": [{ "name": "a.txt", "content": "a" }] })).await.json()["id"].as_str().unwrap().to_string();
+    let r = s.send("POST", &format!("/api/v1/shares/{one}/zip"), Some(&admin), &[], Body::empty()).await;
+    assert_eq!(r.error(), "zip_not_needed", "{}", r.text());
+}
+
+#[tokio::test]
 async fn shares_made_by_agents_name_the_key() {
     let s = Server::new();
     let admin = s.admin().await;

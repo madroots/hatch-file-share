@@ -66,11 +66,11 @@ pub const DEFS: &[Def] = &[
     d("shares.allow_registration", "true", Bool, "Shares", "Allow sign-up", "Anyone can create an account.", true, true),
     d("shares.allow_anonymous", "false", Bool, "Shares", "Allow anonymous shares", "People without an account can create shares.", true, true),
     d("shares.default_expiration", "7d", Text, "Shares", "Default expiration", "Used when a share or an agent doesn't pick one.", true, true),
-    d("shares.max_expiration", "0", Text, "Shares", "Longest expiration", "The longest expiry people and agents can pick. \"No limit\" also allows \"Never\".", true, true),
+    d("shares.max_expiration", "0", Text, "Shares", "Longest expiration", "The longest expiry people and agents can pick. “No limit” also allows “Never”.", true, true),
     d("shares.id_length", "8", Number, "Shares", "Share link length", "Characters in generated share ids.", true, true),
     d("shares.max_size", "1000000000", Number, "Shares", "Max share size (bytes)", "Total size allowed per share.", true, true),
     d("shares.chunk_size", "10000000", Number, "Shares", "Upload chunk size (bytes)", "Clients split big files into chunks of this size.", true, true),
-    d("shares.zip_enabled", "true", Bool, "Shares", "Offer 'download all' zip", "Builds a zip of every share with more than one file.", true, true),
+    d("shares.zip_enabled", "true", Bool, "Shares", "Offer “Download all” ZIP", "Builds a zip of every share with more than one file.", true, true),
     d("shares.zip_level", "6", Number, "Shares", "Zip compression (0-9)", "Higher is smaller but slower.", true, false),
     d("shares.text_preview_limit", "200000", Number, "Shares", "Max text read per call (bytes)", "Largest slice agents can read from a file in one request.", true, true),
     // --- Email ---

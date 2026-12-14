@@ -66,7 +66,7 @@ With `files`, the share is completed immediately. Without them it stays open for
 - GET /api/v1/shares/{{id}} -> share details and files (download_url, text_url, sha256, mime, size)
 - GET /api/v1/shares/{{id}}/files/{{file id or name}} -> raw bytes (Range supported)
 - GET /api/v1/shares/{{id}}/files/{{file}}/text?offset=0&limit=50000 -> JSON slice: content, encoding, next_offset
-- GET /api/v1/shares/{{id}}/zip -> every file as a zip
+- GET /api/v1/shares/{{id}}/zip -> every file as a zip (409 zip_not_ready while it's built; POST the same URL to build it again)
 - Protected share: POST /api/v1/shares/{{id}}/token {{"password": "..."}} -> token; send it as `X-Share-Token`.
 
 ## Managing
@@ -154,7 +154,7 @@ pub fn openapi(state: &AppState) -> Value {
                 "post": with_params(op("Upload files as multipart/form-data", "files"), &[id]) },
             "/api/v1/shares/{id}/files/{file}": { "get": with_params(op("Download a file (Range supported)", "files"), &[id, fid, ("download", "query", "false to show inline")]), "delete": with_params(op("Remove a file from an open share", "files"), &[id, fid]) },
             "/api/v1/shares/{id}/files/{file}/text": { "get": with_params(op("Read a slice of a file as text/base64 JSON", "files"), &[id, fid, ("offset", "query", "Start byte"), ("limit", "query", "Bytes"), ("encoding", "query", "base64 to force")]) },
-            "/api/v1/shares/{id}/zip": { "get": with_params(op("All files as a zip", "files"), &[id]) },
+            "/api/v1/shares/{id}/zip": { "get": with_params(op("All files as a zip", "files"), &[id]), "post": with_params(op("Build the zip again (after a failed build)", "files"), &[id]) },
             "/api/v1/reverse-shares": { "get": op("My upload links", "upload links"), "post": op("Create an upload link", "upload links") },
             "/api/v1/reverse-shares/{token}": { "get": op("What an upload link allows", "upload links"), "delete": op("Delete an upload link (by id)", "upload links") },
             "/mcp": { "post": op("Model Context Protocol endpoint (JSON-RPC)", "agents") }

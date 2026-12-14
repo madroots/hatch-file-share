@@ -40,7 +40,7 @@ pub fn routes() -> Router<State> {
         .route("/api/v1/shares/{id}/files", put(upload_chunk).post(upload_multipart))
         .route("/api/v1/shares/{id}/files/{file}", get(download).delete(delete_file))
         .route("/api/v1/shares/{id}/files/{file}/text", get(read_text))
-        .route("/api/v1/shares/{id}/zip", get(download_zip))
+        .route("/api/v1/shares/{id}/zip", get(download_zip).post(retry_zip))
         .route("/api/v1/upload", post(quick_upload).put(quick_upload))
         .route("/api/v1/upload/", post(quick_upload).put(quick_upload))
         .route("/api/v1/upload/{name}", post(quick_upload_named).put(quick_upload_named))
@@ -732,6 +732,21 @@ async fn download_zip(
         Body::from_stream(stream),
     )
         .into_response())
+}
+
+/// `POST /shares/{id}/zip`: build the zip again (after a failed build). 202 while it's on its way.
+async fn retry_zip(
+    St(state): St<State>,
+    caller: Caller,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<StatusCode> {
+    let share = shares::load_share(&state, &id)?;
+    let (token, owner_key) = credentials(&headers, &q, &id);
+    shares::check_access(&state, &caller, &share, token.as_deref(), owner_key.as_deref())?;
+    shares::retry_zip(&state, &share)?;
+    Ok(if share.zip_ready { StatusCode::OK } else { StatusCode::ACCEPTED })
 }
 
 // ---------------------------------------------------------------- quick upload

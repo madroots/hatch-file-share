@@ -185,6 +185,7 @@ pub async fn create_share(state: &State, caller: &Caller, input: CreateShareInpu
         storage: state.storage.kind.clone(),
         sender: input.sender.unwrap_or_default().trim().chars().take(200).collect(),
         created_via,
+        link: String::new(),
         received_by: reverse.as_ref().map(|r| r.creator_id.clone()),
     };
     state.db.insert_share(&share, &recipients)?;
@@ -255,8 +256,41 @@ pub fn can_manage(caller: &Caller, share: &Share, owner_key: Option<&str>) -> Ap
     Err(ApiError::forbidden("not_owner", "You don't own this share"))
 }
 
+/// The share named in a URL, by its id or its custom link. Callers use `share.id` from here on.
 pub fn load_share(state: &AppState, id: &str) -> ApiResult<Share> {
     state.db.share(id)?.ok_or_else(|| ApiError::not_found("Share not found"))
+}
+
+/// Sets (or with "" clears) the custom link of a draft. Published links don't change: people
+/// already have them.
+pub fn set_link(state: &AppState, share: &mut Share, link: &str) -> ApiResult<()> {
+    let link = link.trim();
+    if link == share.link || (link == share.id && share.link.is_empty()) {
+        return Ok(());
+    }
+    if share.completed {
+        return Err(ApiError::bad("share_completed", "The link can't change once the share is published"));
+    }
+    if share.reverse_share_id.is_some() {
+        return Err(not_for_upload_links());
+    }
+    if !link.is_empty() {
+        if !util::valid_share_id(link) {
+            return Err(ApiError::bad("bad_link", "Use 3-64 letters, numbers, dashes or underscores"));
+        }
+        if state.db.share(link)?.is_some_and(|other| other.id != share.id) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "link_taken", "That link is already taken"));
+        }
+    }
+    state.db.set_share_link(&share.id, link).map_err(|e| match e {
+        // Two drafts claimed the same link at once: the unique index decides.
+        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
+            ApiError::new(StatusCode::CONFLICT, "link_taken", "That link is already taken")
+        }
+        e => e.into(),
+    })?;
+    share.link = link.to_string();
+    Ok(())
 }
 
 /// May this caller see the share and its files?
@@ -711,7 +745,8 @@ pub fn share_json(state: &AppState, share: &Share, files: &[FileRow], owner: boo
         "id": share.id,
         "name": share.name,
         "description": share.description,
-        "url": state.share_url(&share.id),
+        "url": state.share_url(share),
+        "link": share.link,
         "created_at": share.created_at,
         "expires_at": share.expires_at,
         "completed": share.completed,

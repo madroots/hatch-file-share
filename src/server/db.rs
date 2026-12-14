@@ -142,6 +142,9 @@ pub struct Share {
     pub sender: String,
     /// Name of the API key that created it, if an agent did.
     pub created_via: String,
+    /// Custom link (`/s/<link>`) chosen while it was a draft; empty for none. The id never changes,
+    /// so stored files keep their keys.
+    pub link: String,
     /// Owner of the upload link it came through (read-only, joined in).
     #[serde(skip)]
     pub received_by: Option<String>,
@@ -222,12 +225,13 @@ fn share_row(r: &Row) -> rusqlite::Result<Share> {
         storage: r.get(15)?,
         sender: r.get(16)?,
         created_via: r.get(17)?,
-        received_by: r.get(18)?,
+        link: r.get(18)?,
+        received_by: r.get(19)?,
     })
 }
 macro_rules! share_cols {
     () => {
-        "id, name, description, creator_id, reverse_share_id, created_at, expires_at, completed, zip_ready, views, password_hash, max_views, removed_reason, metadata, upload_key_hash, storage, sender, created_via"
+        "id, name, description, creator_id, reverse_share_id, created_at, expires_at, completed, zip_ready, views, password_hash, max_views, removed_reason, metadata, upload_key_hash, storage, sender, created_via, link"
     };
 }
 const SHARE_COLS: &str = share_cols!();
@@ -272,12 +276,13 @@ impl Db {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
         // Columns added after the first release: CREATE TABLE IF NOT EXISTS leaves older databases without them.
-        for (table, col) in [("shares", "sender"), ("shares", "created_via"), ("users", "display_name")] {
+        for (table, col) in [("shares", "sender"), ("shares", "created_via"), ("users", "display_name"), ("shares", "link")] {
             let present = conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?.exists([table, col])?;
             if !present {
                 conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"), [])?;
             }
         }
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS shares_link ON shares(link) WHERE link != ''", [])?;
         Ok(Self(Mutex::new(conn)))
     }
 
@@ -391,11 +396,11 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction()?;
         tx.execute(
-            &format!("INSERT INTO shares({SHARE_COLS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"),
+            &format!("INSERT INTO shares({SHARE_COLS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"),
             params![
                 s.id, s.name, s.description, s.creator_id, s.reverse_share_id, s.created_at, s.expires_at,
                 s.completed as i64, s.zip_ready as i64, s.views, s.password_hash, s.max_views,
-                s.removed_reason, s.metadata.to_string(), s.upload_key_hash, s.storage, s.sender, s.created_via
+                s.removed_reason, s.metadata.to_string(), s.upload_key_hash, s.storage, s.sender, s.created_via, s.link
             ],
         )?;
         for r in recipients {
@@ -412,10 +417,15 @@ impl Db {
         }
         tx.commit()
     }
+    /// A share by its id or its custom link: both name it in URLs, and neither may repeat the other.
     pub fn share(&self, id: &str) -> DbResult<Option<Share>> {
         self.c()
-            .query_row(&format!("SELECT {SHARE_SELECT} FROM shares WHERE id = ?1"), [id], share_row)
+            .query_row(&format!("SELECT {SHARE_SELECT} FROM shares WHERE id = ?1 OR (link = ?1 AND link != '')"), [id], share_row)
             .optional()
+    }
+    pub fn set_share_link(&self, id: &str, link: &str) -> DbResult<()> {
+        self.c().execute("UPDATE shares SET link = ?2 WHERE id = ?1", params![id, link])?;
+        Ok(())
     }
     pub fn update_share(&self, s: &Share) -> DbResult<()> {
         self.c().execute(

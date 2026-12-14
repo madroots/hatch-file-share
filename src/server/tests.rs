@@ -310,6 +310,31 @@ async fn zip_can_be_requested_again_by_anyone_who_can_open_the_share() {
 }
 
 #[tokio::test]
+async fn drafts_take_a_custom_link_that_opens_the_share() {
+    let s = Server::new();
+    let admin = s.admin().await;
+    let taken = s.json("POST", "/api/v1/shares", Some(&admin), json!({ "files": [{ "name": "a.txt", "content": "a" }] })).await.json()["id"].as_str().unwrap().to_string();
+    let draft = s.json("POST", "/api/v1/shares", Some(&admin), json!({})).await.json()["id"].as_str().unwrap().to_string();
+    let url = format!("/api/v1/shares/{draft}");
+    // Files go up under the random id first; the link can be chosen afterwards.
+    assert_eq!(s.send("PUT", &format!("{url}/files?name=q3.pdf&offset=0&final=true"), Some(&admin), &[], "pdf").await.status, StatusCode::OK);
+
+    assert_eq!(s.json("PATCH", &url, Some(&admin), json!({ "link": taken })).await.error(), "link_taken");
+    let r = s.json("PATCH", &url, Some(&admin), json!({ "link": "q3-report" })).await;
+    assert_eq!((r.status, r.json()["url"].as_str().map(|u| u.ends_with("/s/q3-report"))), (StatusCode::OK, Some(true)), "{}", r.text());
+    assert_eq!(s.get("/api/v1/shares/available/q3-report", None).await.json()["available"], false);
+    assert_eq!(s.send("POST", "/api/v1/shares/q3-report/complete", Some(&admin), &[], Body::empty()).await.status, StatusCode::OK);
+
+    // The link and the id open the same share, files included.
+    let by_link = s.get("/api/v1/shares/q3-report", None).await.json();
+    assert_eq!((by_link["id"].as_str(), by_link["files"][0]["name"].as_str()), (Some(draft.as_str()), Some("q3.pdf")));
+    let file = by_link["files"][0]["id"].as_str().unwrap();
+    assert_eq!(s.get(&format!("/api/v1/shares/q3-report/files/{file}"), None).await.text(), "pdf");
+    // Published links stay as people received them.
+    assert_eq!(s.json("PATCH", "/api/v1/shares/q3-report", Some(&admin), json!({ "link": "other" })).await.error(), "share_completed");
+}
+
+#[tokio::test]
 async fn shares_made_by_agents_name_the_key() {
     let s = Server::new();
     let admin = s.admin().await;

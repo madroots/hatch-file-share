@@ -611,7 +611,11 @@ function bindPasteLink(id) {
 
 // ------------------------------------------------------------------ home
 
-/** Signed-out front door: open a link you were given, or sign in to share. */
+/**
+ * Signed-out front door: drop files to share them. People with a link open it directly, and the top
+ * bar has Sign in and Sign up. Files dropped here wait in memory (S.pendingFiles) through sign-in
+ * when this server needs an account to share.
+ */
 function home(app) {
   const i = S.info;
   if (S.me) return redirect("/upload");
@@ -619,16 +623,8 @@ function home(app) {
   const canUpload = i["shares.allow_anonymous"], reg = i["shares.allow_registration"];
   app.innerHTML = `<div class="page">
     <section class="hero">${markHtml(logoLetters(i["brand.logo_text"], i["brand.name"]), "lg")}<h1>${h(i["brand.name"])}</h1><p>${h(i["brand.tagline"])}</p></section>
-    <div class="home-grid">
-      <div class="card"><div class="card-title"><span class="tile">${I("link")}</span><h2>Got a link?</h2></div>
-        <p class="muted">Paste it to open the files someone shared with you.</p>
-        ${pasteLinkField("lf", { label: "", button: "Open link", primary: true, hint: "Paste the link someone sent you", placeholder: baseHost() + "/s/…" })}</div>
-      <div class="card"><div class="card-title"><span class="tile">${I("share-2")}</span><h2>Share files</h2></div>
-        <p class="muted">Send files with a link, ask people for files, and let AI agents do both.</p>
-        <div class="row">${canUpload ? `<a class="btn" href="/upload" data-link>${I("upload")}Share files</a>` : ""}
-          <a class="btn secondary" href="/signin" data-link>Sign in</a>
-          ${reg ? `<a class="btn tertiary" href="/signup" data-link>Create an account</a>` : ""}</div></div>
-    </div>
+    <div class="home-drop">${dropZone("home-", "big", { title: "Drop files here to share them", max: Number(i["shares.max_size"]) })}
+      ${canUpload ? "" : `<p class="caption muted center">You'll sign in${reg ? " or create an account" : ""} first. Your files wait here meanwhile.</p>`}</div>
     <ul class="features">
       <li><span class="tile">${I("clock")}</span><b>Links that expire</b><span>Pick when a link stops working.</span></li>
       <li><span class="tile">${I("lock")}</span><b>Passwords &amp; view limits</b><span>Control who opens it, and how often.</span></li>
@@ -636,7 +632,11 @@ function home(app) {
       <li><span class="tile">${I("bot")}</span><b>Built for agents</b><span>API keys, REST and MCP.</span><a href="/docs" data-link>How it works ${I("arrow-right")}</a></li>
     </ul></div>`;
   $(".hero .mark").classList.toggle("on-light", S.info && brandPalette(i["brand.accent"]).onPrimary !== "#FFFFFF");
-  bindPasteLink("lf");
+  bindDrop(app, "home-", (list) => {
+    if (!list.length) return;
+    S.pendingFiles = [...list];
+    go(canUpload ? "/upload" : "/signin?next=/upload");
+  });
 }
 
 // ------------------------------------------------------------------ auth
@@ -663,9 +663,11 @@ function authPage(app, mode) {
     setup: "Create the first account. It becomes the administrator, and you can configure everything from here.",
   };
   const isNew = mode !== "signin";
+  const waiting = mode !== "setup" && S.pendingFiles && S.pendingFiles.length;
   app.innerHTML = `<div class="page narrow"><div class="card auth-card">
       ${mode === "setup" ? `<span class="tile">${I("shield-check")}</span>` : ""}
       <h1>${h(titles[mode])}</h1><p class="muted">${h(subs[mode])}</p>
+      ${waiting ? `<div class="alert">${I("files")}<div class="text"><b>${plural(waiting, "file")} ready to share</b><span>${mode === "signin" ? "Sign in" : "Create your account"} and they go straight to the upload.</span></div></div>` : ""}
       <form id="f" class="form" novalidate>
         ${isNew ? inputField({ id: "a-name", name: "display_name", label: "Full name", icon: "user", placeholder: "e.g. Alex Lee", hint: "Shown to people you share with.", attrs: 'autocomplete="name" maxlength="100"' })
           + inputField({ id: "a-user", name: "username", label: "Username", icon: "at-sign", placeholder: "e.g. alex", hint: "At least 3 characters.", attrs: 'autocomplete="username" required minlength="3"' })
@@ -747,7 +749,7 @@ function expirationOptions(selected, { never = true } = {}) {
  * publishes the draft. Files that would take the share over `maxBytes` wait ("Not uploaded")
  * until others are removed. Drafts nobody finishes are removed by the server's hourly clean-up.
  */
-function uploader({ reverseToken = null, existing = null, maxBytes = Infinity, customId = () => "", alive = () => true, changed = () => {} } = {}) {
+function uploader({ reverseToken = null, existing = null, maxBytes = Infinity, alive = () => true, changed = () => {} } = {}) {
   const chunk = Number(S.info["shares.chunk_size"]) || 10_000_000;
   const U = { files: [], share: existing, running: null, startError: null, finishing: false, maxBytes, removals: new Set() };
   const owner = (s = U.share) => ({ headers: s && s.owner_key ? { "X-Owner-Key": s.owner_key } : {} });
@@ -792,7 +794,7 @@ function uploader({ reverseToken = null, existing = null, maxBytes = Infinity, c
     try {
       if (!next()) return;
       if (!U.share) {
-        U.share = await api("POST", "/api/v1/shares", { id: customId() || undefined, reverse_share_token: reverseToken || undefined });
+        U.share = await api("POST", "/api/v1/shares", { reverse_share_token: reverseToken || undefined });
         changed();
       }
       U.startError = null;
@@ -878,6 +880,12 @@ async function sendFile(filesUrl, x, { headers = {}, chunk, progress = () => {},
     if (r.complete) return true;
     if (stop()) return false;
   }
+}
+
+/** "Q3 Board Pack.pdf" -> "q3-board-pack": a readable link to suggest. */
+function slugify(s) {
+  return String(s || "").replace(/\.[a-z0-9]{1,5}$/i, "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 40).replace(/-+$/, "");
 }
 
 /** Desktop and phone wording side by side; CSS shows one. */
@@ -1005,9 +1013,6 @@ function uploadPage(app) {
             more: `<div class="input">${I("key-round")}<input id="o-pw" type="password" autocomplete="new-password" aria-label="Password" placeholder="Recipients need this to open the share"></div><div class="msg" id="o-pw-msg"></div>` })}
           ${optRow({ key: "views", icon: "eye", title: "Limit views", sub: "The link stops working after a set number of views", msub: "Stops after a set number", ctl: switchHtml("t-views", "Limit views"),
             more: `<label class="label" for="o-views">Stop working after</label><div class="views-row"><input id="o-views" type="number" min="1" step="1" value="3"><span>views</span></div><div class="msg" id="o-views-msg"></div>` })}
-          ${optRow({ key: "id", icon: "link", title: "Custom link", sub: "Choose how the link ends, before you add files", msub: "Set it before you add files", ctl: switchHtml("t-id", "Custom link"),
-            more: `<div class="prefix-input" id="o-id-box"><span>${h(baseHost())}/s/</span><input id="o-id" aria-label="Custom link" placeholder="q3-report" maxlength="64" autocomplete="off"></div>
-              <div class="avail"><span>Letters, numbers and dashes</span><span class="state" id="o-id-state" aria-live="polite"></span></div>` })}
         </div></div>
         ${emailEnabled() ? `<div class="field"><label for="o-rcpt">Email the link to<span class="optional">(comma separated)</span></label>
           <div class="input">${I("mail")}<input id="o-rcpt" type="text" placeholder="e.g. ana@client.com, bo@northwind.com"></div></div>` : ""}
@@ -1016,7 +1021,10 @@ function uploadPage(app) {
       </div>
       <aside class="card up-side" id="side" aria-label="Your link">
         <div class="overline">Your link</div>
-        <div class="field"><span class="label d-only">Link preview</span><div class="readout placeholder">${I("link")}<span class="value">Create the share to get a link</span></div></div>
+        <div class="field link-field"><label for="o-link">How the link ends<span class="optional">(optional)</span></label>
+          <div class="prefix-input" id="o-link-box"><span>${h(baseHost())}/s/</span><input id="o-link" placeholder="random" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="off"></div>
+          <div class="avail"><span id="o-link-hint"></span><span class="state" id="o-link-state" aria-live="polite"></span></div>
+          <div class="msg" id="o-link-msg"></div></div>
         <div class="status" id="side-status"></div>
         <ul class="facts" id="side-facts"></ul>
         <button class="btn lg block" id="go" disabled>Create share</button>
@@ -1026,10 +1034,10 @@ function uploadPage(app) {
     <div class="mbar" id="mbar" hidden><div class="spread"><b id="mbar-count"></b><span class="muted small" id="mbar-state"></span></div>
       <button class="btn lg block" id="go-m">Create share</button><div class="caption muted center" id="mbar-hint"></div></div>`;
   const card = $("#card");
-  let idCheck = { value: "", state: "" };
+  let linkCheck = { value: "", state: "" };
   const on = (k) => { const t = $("#t-" + k); return !!t && t.checked; };
   const val = (k, id) => (on(k) ? $(id).value.trim() : "");
-  const U = uploader({ maxBytes: max, customId: () => val("id", "#o-id"), alive: () => card.isConnected, changed: () => draw() });
+  const U = uploader({ maxBytes: max, alive: () => card.isConnected, changed: () => draw() });
 
   // The button is created once and only its content changes: re-creating it between mousedown and
   // mouseup (a field's `change` fires then) would swallow the click.
@@ -1067,23 +1075,26 @@ function uploadPage(app) {
     setHTML($("#mbar-hint"), U.finishing ? "Keep this page open until it's done." : over ? `<span class="danger-text">${h(over)}</span>`
       : blocked ? `<span class="danger-text">${h(blocked)}</span>` : busy > 0 && U.running ? "Tap any time; we finish uploading first" : "");
   };
-  const drawCustom = () => {
-    const row = $('[data-row="id"]'), t = $("#t-id"), idIn = $("#o-id");
-    const locked = !!U.share;
-    // The link id is fixed when the draft is created, so the custom link can't change while files exist.
-    t.disabled = locked;
-    row.classList.toggle("disabled", locked && !t.checked);
-    setHTML($("[data-sub]", row), locked ? (t.checked ? dm("The link is set. Remove all files to change it.", "Remove all files to change it")
-      : dm("Remove all files to set a custom link", "Remove all files to set one")) : dm("Choose how the link ends, before you add files", "Set it before you add files"));
-    if (locked && !idIn.readOnly) { idIn.dataset.typed = idIn.value; idIn.value = U.share.id; idIn.readOnly = true; }
-    if (!locked && idIn.readOnly) { idIn.value = idIn.dataset.typed || ""; idIn.readOnly = false; }
-    const state = $("#o-id-state"), box = $("#o-id-box");
-    const paused = !U.share && U.startError && t.checked;
-    const s = paused ? "taken" : idCheck.value === idIn.value.trim() ? idCheck.state : "";
+  // The link field: empty means a random link. The link is applied when the share is published, so it
+  // can change while files upload (the share keeps its id; the link points at it).
+  const suggestion = () => {
+    const from = $("#o-name").value.trim() || (U.live()[0] ? U.live()[0].file.name : "");
+    const s = slugify(from);
+    return s.length >= 3 ? s : "";
+  };
+  const drawLink = () => {
+    const input = $("#o-link"), v = input.value.trim(), sug = suggestion();
+    const s = v && linkCheck.value === v ? linkCheck.state : "";
+    const state = $("#o-link-state");
     state.className = "state " + (s === "free" ? "ok" : s === "taken" || s === "bad" ? "bad" : "");
     setHTML(state, s === "free" ? I("circle-check") + "Available" : s === "taken" ? I("circle-x") + "Already taken"
       : s === "bad" ? I("circle-x") + "Use 3–64 letters, numbers or dashes" : s === "checking" ? "Checking…" : "");
-    if (s === "taken" || s === "bad") box.setAttribute("data-invalid", ""); else box.removeAttribute("data-invalid");
+    // Readable links are easier to guess than random ones: suggest one, never fill it in unasked.
+    setHTML($("#o-link-hint"), v ? "Letters, numbers and dashes"
+      : `Random if empty${sug ? ` · <button type="button" class="text-link" data-suggest="${h(sug)}">Use “${h(sug)}”</button>` : ""}`);
+    const use = $("[data-suggest]", $("#side"));
+    if (use) use.onclick = () => { input.value = use.dataset.suggest; checkLink(); input.focus(); };
+    if (s === "taken" || s === "bad") $("#o-link-box").setAttribute("data-invalid", ""); else $("#o-link-box").removeAttribute("data-invalid");
   };
   const draw = () => {
     if (!card.isConnected) return;
@@ -1097,7 +1108,7 @@ function uploadPage(app) {
     $("#files").innerHTML = uploadRows(U);
     bindUploadRows($("#files"), U);
     $("#o-name").placeholder = fallbackTitle(U.live().map((f) => f.file.name)) || "e.g. Q3 board pack";
-    drawCustom();
+    drawLink();
     drawSide();
   };
   const toggle = (k) => {
@@ -1105,28 +1116,26 @@ function uploadPage(app) {
     t.onchange = () => {
       if (more) more.hidden = !t.checked;
       if (t.checked && more) { const f = $("input", more); if (f) f.focus(); }
-      if (k === "id") { idCheck = { value: "", state: "" }; if (t.checked) checkId(); }
       draw();
     };
   };
-  ["pw", "views", "id"].forEach(toggle);
-  let idTimer = 0;
-  const checkId = () => {
-    const v = $("#o-id").value.trim();
-    clearTimeout(idTimer);
-    if (!v || $("#o-id").readOnly) { idCheck = { value: v, state: "" }; return drawCustom(); }
-    if (!/^[A-Za-z0-9_-]{3,64}$/.test(v)) { idCheck = { value: v, state: "bad" }; return drawCustom(); }
-    idCheck = { value: v, state: "checking" };
-    drawCustom();
-    idTimer = setTimeout(async () => {
+  ["pw", "views"].forEach(toggle);
+  let linkTimer = 0;
+  const checkLink = () => {
+    const v = $("#o-link").value.trim();
+    clearTimeout(linkTimer);
+    if (!v) { linkCheck = { value: v, state: "" }; return drawLink(); }
+    if (!/^[A-Za-z0-9_-]{3,64}$/.test(v)) { linkCheck = { value: v, state: "bad" }; return drawLink(); }
+    linkCheck = { value: v, state: "checking" };
+    drawLink();
+    linkTimer = setTimeout(async () => {
       let state = "taken";
-      try { await api("GET", `/api/v1/shares/${encodeURIComponent(v)}?count_view=false`, undefined, { keepToken: true }); }
-      catch (e) { if (e.status === 404 && !/share_(expired|removed)/.test(e.code || "")) state = "free"; }
-      if ($("#o-id") && $("#o-id").value.trim() === v) { idCheck = { value: v, state }; drawCustom(); }
-    }, 350);
+      try { if ((await api("GET", `/api/v1/shares/available/${encodeURIComponent(v)}`)).available) state = "free"; } catch {}
+      if ($("#o-link") && $("#o-link").value.trim() === v) { linkCheck = { value: v, state }; drawLink(); }
+    }, 300);
   };
-  $("#o-id").addEventListener("input", checkId);
-  $("#o-id").onchange = () => { if (!U.share && U.files.some((f) => f.status === "queued")) U.start(); };
+  $("#o-link").addEventListener("input", checkLink);
+  $("#o-name").addEventListener("input", drawLink);
   card.addEventListener("input", drawSide);
   card.addEventListener("change", drawSide);
   $("#go").onclick = $("#go-m").onclick = () => finish();
@@ -1136,13 +1145,17 @@ function uploadPage(app) {
     if (on("pw") && !pw) { setFieldError("o-pw", "Enter a password, or turn the switch off."); return $("#o-pw").focus(); }
     const views = on("views") ? viewLimit($("#o-views")) : 0;
     if (views === null) return;
+    const link = $("#o-link").value.trim();
+    if (link && !/^[A-Za-z0-9_-]{3,64}$/.test(link)) { setFieldError("o-link", "Use 3–64 letters, numbers, dashes or underscores, or leave it empty."); return $("#o-link").focus(); }
+    if (link && linkCheck.value === link && linkCheck.state === "taken") { setFieldError("o-link", "That link is already taken. Pick another, or leave it empty."); return $("#o-link").focus(); }
     const patch = { name: $("#o-name").value.trim(), description: $("#o-desc").value.trim(), expiration: $("#o-exp").value };
+    if (link) patch.link = link;
     if (pw) patch.password = pw;
     if (views) patch.max_views = views;
     if (rcpt) patch.recipients = rcpt.split(",").map((s) => s.trim()).filter(Boolean);
     $("#go").disabled = $("#go-m").disabled = true;
     // What was filled in is what gets published: nothing can be edited until it's done.
-    const unlock = lockFields(card);
+    const unlock = lockFields($(".up-grid"));
     const run = U.finish(patch);
     draw(); // U.finishing is set now: "Finishing upload…", and the rows can't be removed
     try {
@@ -1150,11 +1163,15 @@ function uploadPage(app) {
       showDone(app, done, { password: pw, emailed: patch.recipients || [] });
     } catch (e) {
       unlock();
-      toast(e.message, "bad");
+      // Someone else took the link meanwhile: the draft is kept, so pick another and press again.
+      if (e.code === "link_taken" || e.code === "bad_link") { setFieldError("o-link", e.message); $("#o-link").focus(); }
+      else toast(e.message, "bad");
       draw();
     }
   };
   draw();
+  // Files dropped on the home page (possibly before signing in) start uploading right away.
+  if (S.pendingFiles) { const list = S.pendingFiles; S.pendingFiles = null; U.add(list); }
 }
 
 function showDone(app, s, { password = "", emailed = [] } = {}) {
@@ -1818,7 +1835,7 @@ function editShare(s, done) {
           more: `<div class="input">${I("key-round")}<input id="e-pw" type="password" autocomplete="new-password" aria-label="Password" placeholder="${s.has_password ? "Leave empty to keep the current password" : "New password"}"></div><div class="msg" id="e-pw-msg"></div>` })}
         ${optRow({ key: "views", icon: "eye", title: "Limit views", sub: "The link stops working after a set number of views", ctl: switchHtml("e-lim", "Limit views", !!s.max_views),
           more: `<label class="label" for="e-views">Stop working after</label><div class="views-row"><input id="e-views" type="number" min="1" step="1" value="${s.max_views || 5}"><span>views · ${s.views} used</span></div><div class="msg" id="e-views-msg"></div><div id="e-views-warn"></div>` })}
-        ${optRow({ key: "id", icon: "link", title: "Custom link", sub: "The link can't change once the share exists", ctl: switchHtml("e-id", "Custom link", false, true), cls: "disabled" })}
+        ${optRow({ key: "id", icon: "link", title: "Link", sub: `${s.url.replace(/^https?:\/\//, "")} · people already have it, so it stays`, ctl: "" })}
       </div></div><button hidden></button></form>`,
     foot: `<button type="button" class="btn secondary" data-close>Cancel</button><button type="button" class="btn" id="ef-go">Save</button>`,
     mount: ({ el, body, close, busy }) => {
@@ -2486,14 +2503,8 @@ async function adminSettings(app) {
     pv.innerHTML = `<div class="pv-bar">${markHtml(letters)}<span>${h(name)}</span><span class="sp"></span>
         <span class="pv-nav">${I("book-open")}Agent docs <span class="btn on-chrome sm">Sign in</span> Sign up</span></div>
       <div class="pv-home">${markHtml(letters, "lg")}<h3>${h(name)}</h3><div class="muted">${h(current("brand.tagline") || "")}</div>
-        <div class="pv-cards">
-          <div class="card pv-card"><div class="row"><span class="tile sm">${I("link")}</span><b>Got a link?</b></div>
-            <span class="muted small">Paste it to open the files someone shared with you.</span>
-            <div class="row nowrap"><div class="readout grow placeholder">${I("link")}<span class="value">${h(baseHost())}/s/…</span></div><span class="btn sm">${I("arrow-right")}Open link</span></div></div>
-          <div class="card pv-card"><div class="row"><span class="tile sm">${I("share-2")}</span><b>Share files</b></div>
-            <span class="muted small">Send files with a link, ask people for files, and let AI agents do both.</span>
-            <div class="row"><span class="btn secondary sm">Sign in</span><span class="btn tertiary sm">Create an account</span></div></div>
-        </div>
+        <div class="pv-drop"><span class="tile sm">${I("cloud-upload")}</span><b>Drop files here to share them</b>
+          <span class="muted small">or choose them from your computer</span><span class="btn secondary sm">${I("folder")}Choose files</span></div>
         <ul class="pv-features">${[["clock", "Links that expire"], ["lock", "Passwords & view limits"], ["inbox", "Upload links"], ["bot", "Built for agents"]]
           .map(([ic, t]) => `<li><span class="tile sm">${I(ic)}</span><b>${h(t)}</b></li>`).join("")}</ul></div>
       ${current("brand.footer") || current("brand.support_url") ? `<div class="pv-foot">${[current("brand.footer") ? h(current("brand.footer")) : "", current("brand.support_url") ? '<span class="link">Help &amp; legal</span>' : ""].filter(Boolean).join(" · ")}</div>` : ""}`;

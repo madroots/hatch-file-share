@@ -354,6 +354,7 @@ async fn call_tool(state: &State, caller: &Caller, name: &str, args: Value) -> A
         "complete_share" => {
             let id = share_id_arg(&args)?;
             let share = shares::load_share(state, &id)?;
+            let id = share.id.clone();
             shares::can_manage(caller, &share, s(&args, "owner_key").as_deref())?;
             let share = shares::complete_share(state, &id).await?;
             Ok(shares::share_json(state, &share, &state.db.files(&id)?, true))
@@ -371,6 +372,7 @@ async fn call_tool(state: &State, caller: &Caller, name: &str, args: Value) -> A
         "get_share" => {
             let id = share_id_arg(&args)?;
             let share = shares::load_share(state, &id)?;
+            let id = share.id.clone();
             let token = token_for(state, caller, &share, &args)?;
             let owner = shares::check_access(state, caller, &share, token.as_deref(), s(&args, "owner_key").as_deref())?;
             let mut v = shares::share_json(state, &share, &state.db.files(&id)?, owner);
@@ -382,6 +384,7 @@ async fn call_tool(state: &State, caller: &Caller, name: &str, args: Value) -> A
         "read_file" => {
             let id = share_id_arg(&args)?;
             let share = shares::load_share(state, &id)?;
+            let id = share.id.clone();
             let token = token_for(state, caller, &share, &args)?;
             shares::check_access(state, caller, &share, token.as_deref(), s(&args, "owner_key").as_deref())?;
             let file = s(&args, "file").ok_or_else(|| ApiError::bad("missing_argument", "file is required"))?;
@@ -395,6 +398,7 @@ async fn call_tool(state: &State, caller: &Caller, name: &str, args: Value) -> A
         "update_share" => {
             let id = share_id_arg(&args)?;
             let mut share = shares::load_share(state, &id)?;
+            let id = share.id.clone();
             shares::can_manage(caller, &share, s(&args, "owner_key").as_deref())?;
             if let Some(n) = s(&args, "name") {
                 share.name = n;
@@ -414,6 +418,7 @@ async fn call_tool(state: &State, caller: &Caller, name: &str, args: Value) -> A
         "delete_share" => {
             let id = share_id_arg(&args)?;
             let share = shares::load_share(state, &id)?;
+            let id = share.id.clone();
             shares::can_manage(caller, &share, s(&args, "owner_key").as_deref())?;
             shares::remove_share(state, &id).await;
             Ok(json!({ "deleted": id }))

@@ -93,8 +93,10 @@ impl AppState {
     pub fn public_url(&self) -> String {
         self.setting("server.public_url").trim_end_matches('/').to_string()
     }
-    pub fn share_url(&self, id: &str) -> String {
-        format!("{}/s/{id}", self.public_url())
+    /// The address recipients open: the custom link when the share has one, else its id.
+    pub fn share_url(&self, share: &db::Share) -> String {
+        let name = if share.link.is_empty() { &share.id } else { &share.link };
+        format!("{}/s/{name}", self.public_url())
     }
     pub fn app_name(&self) -> String {
         self.setting("brand.name")

@@ -32,7 +32,7 @@ pub fn recipient_mail(state: &AppState, share: &Share, creator: Option<&User>) -
     let pairs = [
         ("creator", who),
         ("creatorEmail", creator.map(|u| u.email.clone()).unwrap_or_default()),
-        ("shareUrl", state.share_url(&share.id)),
+        ("shareUrl", state.share_url(share)),
         ("expires", expires_text(share.expires_at)),
         ("desc", share.description.clone()),
         ("appName", state.app_name()),
@@ -44,7 +44,7 @@ pub fn recipient_mail(state: &AppState, share: &Share, creator: Option<&User>) -
 }
 
 pub fn reverse_share_mail(state: &AppState, share: &Share) -> (String, String) {
-    let pairs = [("shareUrl", state.share_url(&share.id)), ("appName", state.app_name())];
+    let pairs = [("shareUrl", state.share_url(share)), ("appName", state.app_name())];
     (
         fill(&state.setting("email.reverse_subject"), &pairs),
         fill(&state.setting("email.reverse_message"), &pairs),

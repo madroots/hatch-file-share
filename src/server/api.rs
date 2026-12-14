@@ -378,6 +378,7 @@ async fn get_share(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
     let share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     let (token, owner_key) = credentials(&headers, &q, &id);
     let owner = shares::check_access(&state, &caller, &share, token.as_deref(), owner_key.as_deref())?;
     if !owner && share.password_hash.is_none() && share.max_views.is_none() && q.get("count_view").is_none_or(|v| v != "false") {
@@ -400,6 +401,8 @@ struct UpdateShare {
     recipients: Option<Vec<String>>,
     /// Name or email of the person sending through an upload link.
     sender: Option<String>,
+    /// Custom link (`/s/<link>`), while the share is a draft; "" for the random id.
+    link: Option<String>,
 }
 
 async fn update_share(
@@ -411,12 +414,16 @@ async fn update_share(
     JsonBody(b): JsonBody<UpdateShare>,
 ) -> ApiResult<Json<Value>> {
     let mut share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     let (_, owner_key) = credentials(&headers, &q, &id);
     shares::can_manage(&caller, &share, owner_key.as_deref())?;
     if share.reverse_share_id.is_some()
         && shares::restricts_access(None, b.password.as_deref(), b.max_views, b.recipients.as_deref().unwrap_or_default())
     {
         return Err(shares::not_for_upload_links());
+    }
+    if let Some(l) = b.link {
+        shares::set_link(&state, &mut share, &l)?;
     }
     if let Some(s) = b.sender {
         share.sender = s.trim().chars().take(200).collect();
@@ -466,6 +473,7 @@ async fn delete_share(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<StatusCode> {
     let share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     let (_, owner_key) = credentials(&headers, &q, &id);
     shares::can_manage(&caller, &share, owner_key.as_deref())?;
     shares::remove_share(&state, &id).await;
@@ -480,6 +488,7 @@ struct PasswordBody {
 
 async fn share_token(St(state): St<State>, caller: Caller, Path(id): Path<String>, body: bytes::Bytes) -> ApiResult<Response> {
     let share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     // The body is optional: shares with only a view limit need no password.
     let pw = if body.iter().all(u8::is_ascii_whitespace) {
         None
@@ -499,6 +508,7 @@ async fn complete(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
     let share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     let (_, owner_key) = credentials(&headers, &q, &id);
     shares::can_manage(&caller, &share, owner_key.as_deref())?;
     let share = shares::complete_share(&state, &id).await?;
@@ -514,6 +524,7 @@ async fn reopen(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
     let share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     let (_, owner_key) = credentials(&headers, &q, &id);
     shares::can_manage(&caller, &share, owner_key.as_deref())?;
     if share.reverse_share_id.is_some() && !caller.is_admin() && share.creator_id.is_none() {
@@ -567,6 +578,7 @@ async fn upload_multipart(
     mut mp: Multipart,
 ) -> ApiResult<Json<Value>> {
     let share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     let (_, owner_key) = credentials(&headers, &q, &id);
     shares::can_manage(&caller, &share, owner_key.as_deref())?;
     let mut out = vec![];
@@ -586,6 +598,7 @@ async fn delete_file(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<StatusCode> {
     let share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     let (_, owner_key) = credentials(&headers, &q, &id);
     shares::can_manage(&caller, &share, owner_key.as_deref())?;
     shares::remove_file(&state, &share, &file).await?;
@@ -618,6 +631,7 @@ async fn download(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Response> {
     let share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     let (token, owner_key) = credentials(&headers, &q, &id);
     shares::check_access(&state, &caller, &share, token.as_deref(), owner_key.as_deref())?;
     let f = state.db.file(&id, &file)?.ok_or_else(|| ApiError::not_found("File not found"))?;
@@ -661,6 +675,7 @@ async fn read_text(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<Value>> {
     let share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     let (token, owner_key) = credentials(&headers, &q, &id);
     shares::check_access(&state, &caller, &share, token.as_deref(), owner_key.as_deref())?;
     let f = state.db.file(&id, &file)?.ok_or_else(|| ApiError::not_found("File not found"))?;
@@ -717,6 +732,7 @@ async fn download_zip(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Response> {
     let share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     let (token, owner_key) = credentials(&headers, &q, &id);
     shares::check_access(&state, &caller, &share, token.as_deref(), owner_key.as_deref())?;
     if !share.zip_ready {
@@ -743,6 +759,7 @@ async fn retry_zip(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<StatusCode> {
     let share = shares::load_share(&state, &id)?;
+    let id = share.id.clone();
     let (token, owner_key) = credentials(&headers, &q, &id);
     shares::check_access(&state, &caller, &share, token.as_deref(), owner_key.as_deref())?;
     shares::retry_zip(&state, &share)?;

@@ -71,7 +71,8 @@ With `files`, the share is completed immediately. Without them it stays open for
 
 ## Managing
 
-- PATCH /api/v1/shares/{{id}} {{name, description, expiration, metadata, password, max_views, recipients (before completing), sender}}
+- PATCH /api/v1/shares/{{id}} {{name, description, expiration, metadata, password, max_views, recipients and link (before completing), sender}}
+  `link` gives the share a custom address (/s/<link>; "" for the random id). Both the link and the id work in every URL.
 - Add files to a finished share with PUT/POST /api/v1/shares/{{id}}/files; DELETE /api/v1/shares/{{id}}/files/{{file}} removes one (a share keeps at least one).
 - Files sent through an upload link belong to the link's owner: no custom link, password, view limit or recipients.
 - DELETE /api/v1/shares/{{id}}

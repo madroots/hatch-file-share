@@ -65,8 +65,8 @@ pub const DEFS: &[Def] = &[
     // --- Shares ---
     d("shares.allow_registration", "true", Bool, "Shares", "Allow sign-up", "Anyone can create an account.", true, true),
     d("shares.allow_anonymous", "false", Bool, "Shares", "Allow anonymous shares", "People without an account can create shares.", true, true),
-    d("shares.default_expiration", "7d", Text, "Shares", "Default expiration", "Used when a share does not say (e.g. 1h, 7d, 3mo, never).", true, true),
-    d("shares.max_expiration", "0", Text, "Shares", "Longest expiration", "Upper limit for expirations (e.g. 30d); 0 means no limit and allows 'never'.", true, true),
+    d("shares.default_expiration", "7d", Text, "Shares", "Default expiration", "Used when a share or an agent doesn't pick one.", true, true),
+    d("shares.max_expiration", "0", Text, "Shares", "Longest expiration", "The longest expiry people and agents can pick. \"No limit\" also allows \"Never\".", true, true),
     d("shares.id_length", "8", Number, "Shares", "Share link length", "Characters in generated share ids.", true, true),
     d("shares.max_size", "1000000000", Number, "Shares", "Max share size (bytes)", "Total size allowed per share.", true, true),
     d("shares.chunk_size", "10000000", Number, "Shares", "Upload chunk size (bytes)", "Clients split big files into chunks of this size.", true, true),

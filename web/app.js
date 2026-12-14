@@ -22,7 +22,7 @@ function size(n) {
   const u = ["B", "KB", "MB", "GB", "TB"];
   let i = 0;
   while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
-  return i ? n.toFixed(1) + " " + u[i] : n + " B";
+  return i ? n.toFixed(1) + "\u00a0" + u[i] : n + "\u00a0B"; // never "150.0 / MB" across lines
 }
 function plural(n, word, many = word + "s") { return `${n} ${n === 1 ? word : many}`; }
 const now = () => Date.now() / 1000;
@@ -39,7 +39,7 @@ function timeOf(ts) { return new Date(ts * 1000).toLocaleTimeString("en-US", { h
 function unitSpan(secs) {
   const a = Math.abs(secs);
   const [n, unit] = a < 3570 ? [Math.max(1, Math.round(a / 60)), "minute"] : a < 84600 ? [Math.round(a / 3600), "hour"] : [Math.round(a / 86400), "day"];
-  return plural(n, unit);
+  return `${n}\u00a0${n === 1 ? unit : unit + "s"}`;
 }
 /** Past times: relative under a week ("5 minutes ago", "Yesterday"), then a date. */
 function ago(ts) {
@@ -94,7 +94,8 @@ function kind(f) {
 /** File type tile; images can show their own thumbnail (`thumb` = URL). */
 function fileIcon(f, thumb = "") {
   const k = kind(f);
-  return `<span class="file-icon ${k.family}" aria-hidden="true">${thumb && k.preview === "image" ? `<img alt="" src="${h(thumb)}">` : h(k.tag)}</span>`;
+  // The type label shows until the thumbnail has loaded, and stays if it fails (see the listeners in start()).
+  return `<span class="file-icon ${k.family}" aria-hidden="true">${h(k.tag)}${thumb && k.preview === "image" ? `<img alt="" src="${h(thumb)}">` : ""}</span>`;
 }
 function shareIcon(s) {
   return s.file_count > 1 || !s.files[0] ? `<span class="file-icon multi" aria-hidden="true">${I("files")}</span>` : fileIcon(s.files[0]);
@@ -207,7 +208,7 @@ window.addEventListener("popstate", render);
  * A dialog: header (title, subtitle, close), body, and a footer strip. `mount(m)` gets
  * { el, body, close, set({ title, subtitle, body, foot, footLeft }) } to wire it up or redraw a part.
  */
-function modal({ title, subtitle = "", body = "", foot = "", footLeft = "", cls = "", mount, onClose } = {}) {
+function modal({ title, subtitle = "", body = "", foot = "", footLeft = "", cls = "", focus = "", mount, onClose } = {}) {
   const back = document.createElement("div");
   back.className = "modal-back";
   back.innerHTML = `<div class="modal ${cls}" role="dialog" aria-modal="true">
@@ -232,12 +233,24 @@ function modal({ title, subtitle = "", body = "", foot = "", footLeft = "", cls 
     if (p.cls !== undefined) box.className = "modal " + p.cls;
   };
   set({ title, subtitle, body, foot, footLeft });
-  const prevFocus = document.activeElement;
-  const esc = (e) => { if (e.key === "Escape" && !$(".menu-pop")) close(); };
+  // Focus goes back to what opened the dialog; a menu item is gone by then, so its menu button.
+  const active = document.activeElement;
+  const prevFocus = active && active !== document.body && active.isConnected ? active : S.lastAnchor;
+  const keys = (e) => {
+    if (e.key === "Escape" && !$(".menu-pop")) return close();
+    if (e.key !== "Tab") return;
+    // Keep Tab inside the dialog.
+    const f = $$('a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])', box)
+      .filter((x) => x.offsetParent !== null);
+    if (!f.length) return;
+    const i = f.indexOf(document.activeElement);
+    if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+    else if (!e.shiftKey && (i === f.length - 1 || i === -1)) { e.preventDefault(); f[0].focus(); }
+  };
   const close = () => {
     if (!back.isConnected) return;
     back.remove();
-    document.removeEventListener("keydown", esc);
+    document.removeEventListener("keydown", keys);
     document.body.style.overflow = "";
     if (prevFocus && prevFocus.isConnected) prevFocus.focus();
     if (onClose) onClose();
@@ -246,19 +259,21 @@ function modal({ title, subtitle = "", body = "", foot = "", footLeft = "", cls 
   back.addEventListener("click", (e) => {
     if ((e.target === back && back._downOnBack) || e.target.closest("[data-close]")) close();
   });
-  document.addEventListener("keydown", esc);
+  document.addEventListener("keydown", keys);
   document.body.style.overflow = "hidden";
   const m = { el: back, body: bodyEl, foot: footEl, close, set };
   if (mount) mount(m);
+  // Never the confirming button: Enter must not delete or revoke by accident.
   const first = $("input:not([type=hidden]):not([readonly]), textarea, select", bodyEl);
-  (first || $(".modal-foot .btn:last-child", back) || $("[data-close]", back)).focus();
+  const target = focus === "cancel" ? $(".modal-foot [data-close]", back) : focus === "close" ? $(".modal-head [data-close]", back) : first;
+  (target || $(".modal-head [data-close]", back)).focus();
   return m;
 }
 
 /** Asks before something that can't be undone. `text` and `target` are HTML. */
 function confirmAction({ title, text, target = "", action = "Delete", run }) {
   modal({
-    title, cls: "",
+    title, cls: "confirm", focus: "cancel",
     body: `<p class="muted">${text}</p>${target}`,
     foot: `<button type="button" class="btn secondary" data-close>Cancel</button><button type="button" class="btn danger" id="cf-go">${I("trash-2")}${h(action)}</button>`,
     mount: ({ el, close }) => {
@@ -308,7 +323,7 @@ function popMenu(anchor, items) {
   m._anchor = anchor;
   document.addEventListener("mousedown", outside, true);
   document.addEventListener("keydown", keys, true);
-  buttons.forEach((b) => (b.onclick = () => { close(); items[Number(b.dataset.i)].run(); }));
+  buttons.forEach((b) => (b.onclick = () => { close(); S.lastAnchor = anchor; items[Number(b.dataset.i)].run(); }));
   anchor.setAttribute("aria-expanded", "true");
   if (buttons[0]) buttons[0].focus();
 }
@@ -440,7 +455,8 @@ function nav() {
   $("#mobile-menu").innerHTML = mobile;
   const mb = $("#menu");
   mb.hidden = !mobile;
-  mb.innerHTML = (document.body.classList.contains("menu-open") ? I("x") : I("menu")) + (S.newReceived && mode === "app" ? '<span class="unread"></span>' : "");
+  const open = document.body.classList.contains("menu-open");
+  mb.innerHTML = (open ? I("x") : I("menu")) + (S.newReceived && mode === "app" && !open ? '<span class="unread"></span>' : "");
   const signOut = async () => {
     try { await api("POST", "/api/v1/auth/logout"); } catch {}
     signOutLocal(); closeMobileMenu(); go("/");
@@ -488,6 +504,7 @@ async function render() {
   $$(".menu-pop").forEach((m) => m._close());
   $$(".modal-back").forEach((m) => m.remove());
   document.body.style.overflow = "";
+  document.body.classList.remove("has-mbar");
   closeMobileMenu();
   nav();
   window.scrollTo(0, 0);
@@ -612,8 +629,8 @@ function authPage(app, mode) {
         ${isNew ? inputField({ id: "a-name", name: "display_name", label: "Full name", icon: "user", placeholder: "e.g. Alex Lee", hint: "Shown to people you share with.", attrs: 'autocomplete="name" maxlength="100"' })
           + inputField({ id: "a-user", name: "username", label: "Username", icon: "at-sign", placeholder: "e.g. alex", hint: "At least 3 characters.", attrs: 'autocomplete="username" required minlength="3"' })
           + inputField({ id: "a-mail", name: "email", label: "Email", type: "email", icon: "mail", placeholder: "you@example.com", attrs: 'autocomplete="email" required' })
-          : inputField({ id: "a-login", name: "login", label: "Username or email", icon: "user", attrs: 'autocomplete="username" required' })}
-        ${inputField({ id: "a-pw", name: "password", label: "Password", type: "password", icon: "lock", placeholder: isNew ? "Choose a password" : "", hint: isNew ? "At least 8 characters." : "",
+          : inputField({ id: "a-login", name: "login", label: "Username or email", icon: "user", placeholder: "Your username or email", attrs: 'autocomplete="username" required' })}
+        ${inputField({ id: "a-pw", name: "password", label: "Password", type: "password", icon: "lock", placeholder: isNew ? "Choose a password" : "Your password", hint: isNew ? "At least 8 characters." : "",
           attrs: `autocomplete="${isNew ? "new-password" : "current-password"}" required ${isNew ? 'minlength="8"' : ""}` })}
         <button class="btn lg block">${mode === "signin" ? "Sign in" : mode === "setup" ? "Create admin account" : "Create account"}</button>
       </form>
@@ -696,18 +713,22 @@ function uploader({ reverseToken = null, existing = null, maxBytes = Infinity, c
   const url = (suffix = "", s = U.share) => `/api/v1/shares/${encodeURIComponent(s.id)}${suffix}`;
   U.live = () => U.files.filter((f) => f.status !== "removed");
   const committed = () => U.live().filter((f) => f.status === "done" || f.status === "uploading").reduce((a, f) => a + f.file.size, 0);
+  /** A queued file that can't start because it would go over the size limit. */
+  U.held = (f) => f.status === "queued" && !U.running && committed() + f.file.size > U.maxBytes;
   U.stats = () => {
-    const l = U.live();
+    const l = U.live(), eligible = l.filter((f) => !U.held(f));
     return {
       count: l.length,
       done: l.filter((f) => f.status === "done").length,
       failed: l.filter((f) => f.status === "failed").length,
+      held: l.length - eligible.length,
       bytes: l.reduce((a, f) => a + f.file.size, 0),
       sent: l.reduce((a, f) => a + (f.status === "done" ? f.file.size : (f.file.size * f.pct) / 100), 0),
+      // Progress counts only files that can go up: one held back by the size limit would stall the bar.
+      eligibleBytes: eligible.reduce((a, f) => a + f.file.size, 0),
+      eligibleCount: eligible.length,
     };
   };
-  /** A queued file that can't start because it would go over the size limit. */
-  U.held = (f) => f.status === "queued" && !U.running && committed() + f.file.size > U.maxBytes;
   const dropRemote = (f, s = U.share) =>
     api("DELETE", url(`/files/${encodeURIComponent(f.id)}`, s), undefined, owner(s)).catch((e) => toast(e.message, "bad"));
 
@@ -789,25 +810,36 @@ function uploader({ reverseToken = null, existing = null, maxBytes = Infinity, c
   return U;
 }
 
-/** Drop zone: `big` (empty page), `compact` (files already added) or `guest` (upload-link page). */
-function dropZone(prefix, variant, { title, sub, icon = "folder" } = {}) {
+/** Desktop and phone wording side by side; CSS shows one. */
+function dm(desktop, phone) { return `<span class="d-only">${h(desktop)}</span><span class="m-only">${h(phone)}</span>`; }
+/**
+ * Drop zone: `big` (empty page), `compact` (files already added) or `guest` (upload-link page).
+ * Phones get their own wording ("from your phone") and a full Choose button instead of a text link.
+ */
+function dropZone(prefix, variant, { title, max } = {}) {
   const pick = `<input type="file" id="${prefix}picker" multiple hidden>`;
+  const limit = max && Number.isFinite(max) ? size(max) : "";
+  const btn = (label, phoneLabel = label) => `<button type="button" class="btn secondary sm" data-choose>${I("folder", "d-only")}${I("paperclip", "m-only")}${dm(label, phoneLabel)}</button>`;
   if (variant === "compact") {
     return `<div class="drop compact" id="${prefix}drop"><span class="tile">${I("cloud-upload")}</span>
-      <div class="txt"><b>${h(title || "Drop more files here")}</b><span class="muted small">${h(sub || "or choose them from your computer")}</span></div>
-      <button type="button" class="btn secondary sm" id="${prefix}choose">${I(icon)}Choose files</button>${pick}</div>`;
+      <div class="txt"><b>${dm(title || "Drop more files here", title || "Add more files")}</b>
+        <span class="muted small">${dm("or choose them from your computer", limit ? `Up to ${limit} in total` : "Choose them from your phone")}</span></div>
+      ${btn("Choose files", "Choose")}${pick}</div>`;
   }
   if (variant === "guest") {
-    return `<div class="drop" id="${prefix}drop" style="min-height:120px"><span class="tile">${I("cloud-upload")}</span>
-      <div>Drop files here or <button type="button" class="btn tertiary" id="${prefix}choose" style="height:auto;padding:0">choose files</button></div>${pick}</div>`;
+    return `<div class="drop guest" id="${prefix}drop"><span class="tile">${I("cloud-upload")}</span>
+      <div class="d-only">Drop files here or <button type="button" class="btn tertiary" data-choose style="height:auto;padding:0">choose files</button></div>
+      <b class="m-only">Add the files to send</b><span class="muted small m-only">Choose them from your phone</span>
+      <span class="m-only">${btn("Choose files")}</span>${pick}</div>`;
   }
   return `<div class="drop" id="${prefix}drop"><span class="tile">${I("cloud-upload")}</span>
-    <b>${h(title || "Drop files here to upload")}</b><span class="muted small">${h(sub || "or choose them from your computer")}</span>
-    <button type="button" class="btn secondary sm" id="${prefix}choose">${I(icon)}Choose files</button>${pick}</div>`;
+    <b>${dm(title || "Drop files here to upload", "Add files to share")}</b>
+    <span class="muted small">${dm("or choose them from your computer", limit ? `Up to ${limit} per share` : "Choose them from your phone")}</span>
+    ${btn("Choose files")}${pick}</div>`;
 }
 function bindDrop(root, prefix, add) {
   const drop = $(`#${prefix}drop`, root), picker = $(`#${prefix}picker`, root);
-  $(`#${prefix}choose`, root).onclick = (e) => { e.stopPropagation(); picker.click(); };
+  $$("[data-choose]", drop).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); picker.click(); }));
   drop.onclick = () => picker.click();
   picker.onchange = () => { add(picker.files); picker.value = ""; };
   drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
@@ -839,11 +871,14 @@ function bindUploadRows(root, U) {
 function uploadStatus(U) {
   const st = U.stats();
   if (!st.count) return null;
-  const pct = Math.round((st.sent / (st.bytes || 1)) * 100);
+  const eligibleSent = st.sent; // held files have sent nothing
+  const pct = Math.round((eligibleSent / (st.eligibleBytes || 1)) * 100);
+  const right = `${st.done} of ${st.eligibleCount} uploaded${st.held ? ` · ${st.held} over limit` : ""}`;
   if (!U.share && U.startError && !U.running) return { text: "Upload paused", right: U.startError.message, pct: 0, bad: true, icon: "circle-alert" };
-  if (st.failed) return { text: plural(st.failed, "file") + " failed", right: `${st.done} of ${st.count} uploaded`, pct, bad: true, icon: "circle-alert" };
-  if (st.done < st.count && U.running) return { text: `Uploading ${Math.min(st.done + 1, st.count)} of ${st.count}`, right: `${size(st.bytes - st.sent)} left`, pct };
-  if (st.done < st.count) return { text: `${st.done} of ${st.count} uploaded`, right: "", pct, bad: st.bytes > U.maxBytes, icon: st.bytes > U.maxBytes ? "circle-alert" : "" };
+  if (st.failed) return { text: plural(st.failed, "file") + " failed", right, pct, bad: true, icon: "circle-alert" };
+  if (st.done < st.eligibleCount && U.running) return { text: `Uploading ${Math.min(st.done + 1, st.eligibleCount)} of ${st.eligibleCount}`, right: `${size(st.eligibleBytes - eligibleSent)} left`, pct };
+  if (st.held) return { text: `${plural(st.held, "file")} over the limit`, right, pct, bad: true, icon: "circle-alert" };
+  if (st.done < st.count) return { text: `${st.done} of ${st.count} uploaded`, right: "", pct };
   return { text: st.count === 1 ? "File uploaded" : "All files uploaded", right: `${st.done} of ${st.count} · ${size(st.bytes)}`, pct: 100, done: true, icon: "circle-check" };
 }
 function overLimitText(U) {
@@ -852,9 +887,9 @@ function overLimitText(U) {
 }
 
 /** One row of an options box: icon, title and description, a control, and what it reveals. */
-function optRow({ key, icon, title, sub, ctl, more = "", cls = "" }) {
+function optRow({ key, icon, title, sub, msub = sub, ctl, more = "", cls = "" }) {
   return `<div class="opt ${cls}" data-row="${key}"><span class="tile sm">${I(icon)}</span>
-    <div class="what"><b>${h(title)}</b><span data-sub>${h(sub)}</span></div><div class="ctl">${ctl}</div>
+    <div class="what"><b>${h(title)}</b><span data-sub>${dm(sub, msub)}</span></div><div class="ctl">${ctl}</div>
     ${more ? `<div class="more" data-more="${key}" hidden>${more}</div>` : ""}</div>`;
 }
 function switchHtml(id, label, checked = false, disabled = false) {
@@ -875,11 +910,11 @@ function uploadPage(app) {
         <div class="field"><span class="label">Options</span><div class="opts">
           ${optRow({ key: "exp", icon: "calendar", title: "Expires", sub: "When the link stops working", cls: "has-select",
             ctl: `<select id="o-exp" aria-label="Expires">${expirationOptions(i["shares.default_expiration"])}</select>` })}
-          ${optRow({ key: "pw", icon: "lock", title: "Password", sub: "Recipients enter it before they see the files", ctl: switchHtml("t-pw", "Password"),
+          ${optRow({ key: "pw", icon: "lock", title: "Password", sub: "Recipients enter it before they see the files", msub: "Recipients need it to open", ctl: switchHtml("t-pw", "Password"),
             more: `<div class="input">${I("key-round")}<input id="o-pw" type="password" autocomplete="new-password" aria-label="Password" placeholder="Recipients need this to open the share"></div>` })}
-          ${optRow({ key: "views", icon: "eye", title: "Limit views", sub: "The link stops working after a set number of views", ctl: switchHtml("t-views", "Limit views"),
+          ${optRow({ key: "views", icon: "eye", title: "Limit views", sub: "The link stops working after a set number of views", msub: "Stops after a set number", ctl: switchHtml("t-views", "Limit views"),
             more: `<label class="label" for="o-views">Stop working after</label><div class="views-row"><input id="o-views" type="number" min="1" value="3"><span>views</span></div>` })}
-          ${optRow({ key: "id", icon: "link", title: "Custom link", sub: "Choose how the link ends, before you add files", ctl: switchHtml("t-id", "Custom link"),
+          ${optRow({ key: "id", icon: "link", title: "Custom link", sub: "Choose how the link ends, before you add files", msub: "Set it before you add files", ctl: switchHtml("t-id", "Custom link"),
             more: `<div class="prefix-input" id="o-id-box"><span>${h(baseHost())}/s/</span><input id="o-id" aria-label="Custom link" placeholder="q3-report" maxlength="64" autocomplete="off"></div>
               <div class="avail"><span>Letters, numbers and dashes</span><span class="state" id="o-id-state" aria-live="polite"></span></div>` })}
         </div></div>
@@ -890,13 +925,15 @@ function uploadPage(app) {
       </div>
       <aside class="card up-side" id="side" aria-label="Your link">
         <div class="overline">Your link</div>
-        <div class="field"><span class="label">Link preview</span><div class="readout placeholder">${I("link")}<span class="value">Create the share to get a link</span></div></div>
+        <div class="field"><span class="label d-only">Link preview</span><div class="readout placeholder">${I("link")}<span class="value">Create the share to get a link</span></div></div>
         <div class="status" id="side-status"></div>
         <ul class="facts" id="side-facts"></ul>
         <button class="btn lg block" id="go" disabled>Create share</button>
         <div class="after"><div id="side-note"></div><div class="caption muted">Up to ${size(max)} per share</div></div>
       </aside>
-    </div></div>`;
+    </div></div>
+    <div class="mbar" id="mbar" hidden><div class="spread"><b id="mbar-count"></b><span class="muted small" id="mbar-state"></span></div>
+      <button class="btn lg block" id="go-m">Create share</button><div class="caption muted center" id="mbar-hint"></div></div>`;
   const card = $("#card");
   let idCheck = { value: "", state: "" };
   const on = (k) => { const t = $("#t-" + k); return !!t && t.checked; };
@@ -917,13 +954,27 @@ function uploadPage(app) {
       <li>${I("calendar")}${exp === "never" ? "Never expires" : "Expires " + h(dateMid(expiryTs(exp)))}</li>
       <li>${I("eye")}${on("views") && views ? `Stops after ${plural(views, "view")}` : "Unlimited views"}</li>
       ${rcpt ? `<li>${I("mail")}<span>Will send the link to ${h(rcpt)}</span></li>` : ""}`);
-    const go = $("#go");
-    setHTML(go, U.finishing ? I("loader-circle") + "Finishing upload…" : "Create share");
-    go.classList.toggle("busy", U.finishing);
-    go.disabled = !st.count || !!over || U.finishing;
+    // A failed file blocks publishing (finish would refuse anyway): say what to do instead.
+    const blocked = st.failed ? "Retry or remove the failed file to continue." : "";
+    for (const go of [$("#go"), $("#go-m")]) {
+      setHTML(go, U.finishing ? I("loader-circle") + "Finishing upload…" : "Create share");
+      go.classList.toggle("busy", U.finishing);
+      go.disabled = !st.count || !!over || !!blocked || U.finishing;
+    }
     setHTML($("#side-note"), U.finishing ? `<div class="note-line">${I("info")}<span>Keep this page open until it's done.</span></div>`
       : over ? `<div class="note-line danger">${I("circle-alert")}<span>${h(over)}</span></div>`
+      : blocked ? `<div class="note-line danger">${I("circle-alert")}<span>${h(blocked)}</span></div>`
       : !st.count ? `<div class="note-line center">${I("info")}<span>Add files first</span></div>` : "");
+    // Phone: a bar pinned to the bottom with the count, progress and Create share, once files exist.
+    $("#mbar").hidden = !st.count;
+    document.body.classList.toggle("has-mbar", !!st.count);
+    $("#side").classList.toggle("has-mbar", !!st.count);
+    setHTML($("#mbar-count"), `${plural(st.count, "file")} · ${size(st.bytes)}`);
+    const busy = st.eligibleCount - st.done - st.failed;
+    setHTML($("#mbar-state"), st.failed ? `<span class="danger-text">${plural(st.failed, "file")} failed</span>`
+      : busy > 0 && U.running ? `${busy} still uploading · ${status ? status.pct : 0}%` : st.held ? `<span class="danger-text">${st.held} over limit</span>` : "");
+    setHTML($("#mbar-hint"), U.finishing ? "Keep this page open until it's done." : over ? `<span class="danger-text">${h(over)}</span>`
+      : blocked ? `<span class="danger-text">${h(blocked)}</span>` : busy > 0 && U.running ? "Tap any time; we finish uploading first" : "");
   };
   const drawCustom = () => {
     const row = $('[data-row="id"]'), t = $("#t-id"), idIn = $("#o-id");
@@ -931,8 +982,8 @@ function uploadPage(app) {
     // The link id is fixed when the draft is created, so the custom link can't change while files exist.
     t.disabled = locked;
     row.classList.toggle("disabled", locked && !t.checked);
-    $("[data-sub]", row).textContent = locked ? (t.checked ? "The link is set. Remove all files to change it." : "Remove all files to set a custom link")
-      : "Choose how the link ends, before you add files";
+    setHTML($("[data-sub]", row), locked ? (t.checked ? dm("The link is set. Remove all files to change it.", "Remove all files to change it")
+      : dm("Remove all files to set a custom link", "Remove all files to set one")) : dm("Choose how the link ends, before you add files", "Set it before you add files"));
     if (locked && !idIn.readOnly) { idIn.dataset.typed = idIn.value; idIn.value = U.share.id; idIn.readOnly = true; }
     if (!locked && idIn.readOnly) { idIn.value = idIn.dataset.typed || ""; idIn.readOnly = false; }
     const state = $("#o-id-state"), box = $("#o-id-box");
@@ -949,7 +1000,7 @@ function uploadPage(app) {
     const want = st.count ? "compact" : "big";
     if ($("#drop-slot").dataset.v !== want) {
       $("#drop-slot").dataset.v = want;
-      $("#drop-slot").innerHTML = dropZone("", want);
+      $("#drop-slot").innerHTML = dropZone("", want, { max });
       bindDrop($("#drop-slot"), "", U.add);
     }
     $("#files").innerHTML = uploadRows(U);
@@ -987,7 +1038,7 @@ function uploadPage(app) {
   $("#o-id").onchange = () => { if (!U.share && U.files.some((f) => f.status === "queued")) U.start(); };
   card.addEventListener("input", drawSide);
   card.addEventListener("change", drawSide);
-  $("#go").onclick = () => finish();
+  $("#go").onclick = $("#go-m").onclick = () => finish();
 
   const finish = async () => {
     const pw = val("pw", "#o-pw"), views = Number(val("views", "#o-views")), rcpt = $("#o-rcpt") ? $("#o-rcpt").value.trim() : "";
@@ -996,7 +1047,7 @@ function uploadPage(app) {
     if (pw) patch.password = pw;
     if (views) patch.max_views = views;
     if (rcpt) patch.recipients = rcpt.split(",").map((s) => s.trim()).filter(Boolean);
-    $("#go").disabled = true;
+    $("#go").disabled = $("#go-m").disabled = true;
     const run = U.finish(patch);
     drawSide(); // U.finishing is set now: shows "Finishing upload…"
     try {
@@ -1014,7 +1065,8 @@ function showDone(app, s, { password = "", emailed = [] } = {}) {
   app.innerHTML = `<div class="page mid"><div class="card done-card">
       <div class="status-badge success">${I("circle-check")}</div>
       <h2>Your share is ready</h2>
-      <div class="what"><b>${h(shareTitle(s))}</b><span>${plural(s.file_count, "file")} · ${size(s.size)} · ${s.expires_at ? `expires ${h(dateLong(s.expires_at))} (${inRel(s.expires_at)})` : "never expires"}</span></div>
+      <div class="what"><b>${h(shareTitle(s))}</b><span>${plural(s.file_count, "file")} · ${size(s.size)}<span class="d-only"> · </span>
+        <span class="exp-line">${s.expires_at ? `expires ${h(dateLong(s.expires_at))} (${inRel(s.expires_at)})` : "never expires"}</span></span></div>
       <span class="label">Share link</span>
       <div class="link-row"><div class="readout">${I("link")}<span class="value mono" id="lnk">${h(s.url.replace(/^https?:\/\//, ""))}</span></div>
         <button class="btn copy-fixed" data-copy="${h(s.url)}" data-copy-msg="Link copied">${I("copy")}Copy link</button></div>
@@ -1027,6 +1079,7 @@ function showDone(app, s, { password = "", emailed = [] } = {}) {
       <div class="two"><a class="btn secondary" href="/s/${encodeURIComponent(s.id)}" data-link>${I("external-link")}Open share</a>
         <a class="btn secondary" href="/upload" data-link>${I("upload")}Share more files</a></div>
     </div></div>`;
+  document.body.classList.remove("has-mbar");
   bindCopy(app);
   $(".done-card [data-copy]").focus();
 }
@@ -1057,7 +1110,7 @@ async function reverseUploadPage(app, token) {
         <div class="row"><span>${I("hard-drive")}Up to ${size(info.max_share_size)}</span><span aria-hidden="true">·</span><span>${I("calendar")}Open until ${h(dateMid(info.expires_at))}</span></div>
         <div class="row"><span>${I("info")}${uses === 1 ? "You can send files once" : `You can send files ${uses} times`}</span></div>
       </div>
-      <div id="drop-slot">${dropZone("", "guest")}</div>
+      <div id="drop-slot">${dropZone("", "guest", { max: info.max_share_size })}</div>
       <div class="files" id="files"></div>
       ${info.simplified ? "" : `
         <div class="field"><label for="r-from">Your name or email<span class="optional">(optional)</span></label>
@@ -1078,12 +1131,13 @@ async function reverseUploadPage(app, token) {
     const lines = [];
     if (U.finishing) lines.push(`<div class="note-line">${I("info")}<span>Keep this page open until it's done.</span></div>`);
     else {
-      if (status && status.bad && status.text !== "Upload paused") lines.push(`<div class="note-line danger">${I("circle-alert")}<b>${h(status.text)}</b></div>`);
+      if (st.failed) lines.push(`<div class="note-line danger">${I("circle-alert")}<b>${h(plural(st.failed, "file") + " failed")}</b></div>`);
       if (status && status.text === "Upload paused") lines.push(`<div class="note-line danger">${I("circle-alert")}<span>${h(status.right)}</span></div>`);
       if (over) lines.push(`<div class="note-line danger">${I("circle-alert")}<span>${h(over)}</span></div>`);
+      // Nothing reaches the owner before Send, so never suggest it arrives on its own.
       if (!lines.length && st.count) {
         lines.push(`<div class="note-line">${I("info")}<span>${st.done === st.count ? `${plural(st.count, "file")} ready. ${h(first)} gets ${st.count === 1 ? "it" : "them"} when you press Send.`
-          : `${plural(st.count, "file")}. ${h(first)} gets them as soon as the upload finishes.`}</span></div>`);
+          : `Uploading… ${h(first)} gets ${st.count === 1 ? "it" : "them"} when you press Send.`}</span></div>`);
       }
     }
     setHTML($("#up-status"), lines.join(""));
@@ -1194,7 +1248,7 @@ function passwordPrompt(app, id) {
   };
 }
 
-function drawShare(app, s, tok) {
+async function drawShare(app, s, tok) {
   const q = tok ? `token=${encodeURIComponent(tok)}` : "";
   const withTok = (url, extra = "") => { const p = [extra, q].filter(Boolean).join("&"); return p ? url + (url.includes("?") ? "&" : "?") + p : url; };
   const n = s.file_count, brand = S.info["brand.name"];
@@ -1211,8 +1265,16 @@ function drawShare(app, s, tok) {
     : s.zip_url ? `<a class="btn ${cls} dl-main" href="${h(withTok(s.zip_url))}">${I("download")}Download all · ${size(s.size)}</a>`
     : zipOn ? `<button class="btn ${cls} busy dl-main" disabled data-preparing>${I("loader-circle")}Preparing download…</button>` : "";
   const zipNote = n > 1 && !s.zip_url ? (zipOn ? "The ZIP is being built. You can download single files now." : "Download the files one at a time from the list.") : "";
+  // Files sent through an upload link are deleted with the link: its owner sees that date instead.
+  let linkExpires = 0;
+  if (linkOwner) {
+    try {
+      const { reverse_shares } = await api("GET", "/api/v1/reverse-shares");
+      linkExpires = (reverse_shares.find((r) => r.id === s.reverse_share_id) || {}).expires_at || 0;
+    } catch {}
+  }
   const chips = [
-    s.expires_at ? `<span class="chip">${I("clock")}Expires ${h(dateLong(s.expires_at))} (${inRel(s.expires_at)})</span>` : `<span class="chip">${I("clock")}Never expires</span>`,
+    linkExpires ? "" : s.expires_at ? `<span class="chip">${I("clock")}Expires ${h(dateLong(s.expires_at))} (${inRel(s.expires_at)})</span>` : `<span class="chip">${I("clock")}Never expires</span>`,
     s.has_password ? `<span class="chip">${I("lock")}Password</span>` : "",
     s.max_views ? `<span class="chip">${I("eye")}${Math.max(0, s.max_views - s.views)} of ${s.max_views} views left</span>` : "",
     `<span class="chip">${I(n > 1 ? "files" : "file")}${plural(n, "file")} · ${size(s.size)}</span>`,
@@ -1244,9 +1306,11 @@ function drawShare(app, s, tok) {
       <div class="table" style="--cols:minmax(0,1fr) 80px ${n > 1 ? 216 : 112}px">
         <div class="tr head"><div class="td">Name</div><div class="td r">Size</div><div class="td"></div></div>
         ${rows}
-        ${s.expires_at ? `<div class="tfoot"><div class="note-line">${I("info")}<span>When this share expires, the link stops working and the files are deleted.</span></div></div>` : ""}
+        ${linkExpires ? `<div class="tfoot"><div class="note-line warning">${I("clock")}<span>These files are deleted with your upload link on ${h(dateLong(linkExpires))}.</span></div></div>`
+          : s.expires_at ? `<div class="tfoot"><div class="note-line">${I("info")}<span>When this share expires, the link stops working and the files are deleted.</span></div></div>` : ""}
       </div>
-      <div class="share-foot-m">${s.expires_at ? `<div class="note-line">${I("clock")}<span>These files are deleted on ${h(dateLong(s.expires_at))}.</span></div>` : ""}
+      <div class="share-foot-m">${linkExpires ? `<div class="note-line">${I("clock")}<span>These files are deleted with your upload link on ${h(dateLong(linkExpires))}.</span></div>`
+        : s.expires_at ? `<div class="note-line">${I("clock")}<span>These files are deleted on ${h(dateLong(s.expires_at))}.</span></div>` : ""}
         ${isHttps() ? `<div class="note-line">${I("lock")}<span>Secure connection (HTTPS)</span></div>` : ""}</div>
     </div>
     <aside class="card share-side" aria-label="About this share">
@@ -1259,27 +1323,50 @@ function drawShare(app, s, tok) {
   bindCopy(app);
   $$("[data-preview]", app).forEach((b) => (b.onclick = () => previewFile(s.files[Number(b.dataset.preview)], withTok)));
   // The zip is built in the background: check again until it's there, without counting views.
+  // A build can fail: after repeated errors or a few minutes, say so and offer Retry.
   if (n > 1 && zipOn && !s.zip_url) {
     const page = $(".share-grid", app);
-    const poll = async () => {
-      if (!page.isConnected) return;
-      try {
-        const fresh = await api("GET", `/api/v1/shares/${encodeURIComponent(s.id)}?count_view=false`, undefined, { headers: tok ? { "X-Share-Token": tok } : {}, keepToken: true });
-        if (fresh.zip_url && page.isConnected) {
-          $$("[data-preparing]", app).forEach((b) => {
-            const a = document.createElement("a");
-            a.className = b.className.replace(/\bbusy\b/, "");
-            a.href = withTok(fresh.zip_url);
-            a.innerHTML = I("download") + `Download all · ${size(s.size)}`;
-            b.replaceWith(a);
-          });
-          $$("[data-zipnote]", app).forEach((x) => x.remove());
+    const note = (html) => $$("[data-zipnote]", app).forEach((x) => (x.innerHTML = html));
+    const startPoll = () => {
+      const began = Date.now();
+      let errors = 0;
+      const poll = async () => {
+        if (!page.isConnected) return;
+        try {
+          const fresh = await api("GET", `/api/v1/shares/${encodeURIComponent(s.id)}?count_view=false`, undefined, { headers: tok ? { "X-Share-Token": tok } : {}, keepToken: true });
+          errors = 0;
+          if (fresh.zip_url) {
+            if (!page.isConnected) return;
+            $$("[data-preparing]", app).forEach((b) => {
+              const a = document.createElement("a");
+              a.className = b.className.replace(/\bbusy\b/, "");
+              a.href = withTok(fresh.zip_url);
+              a.innerHTML = I("download") + `Download all · ${size(s.size)}`;
+              b.replaceWith(a);
+            });
+            $$("[data-zipnote]", app).forEach((x) => x.remove());
+            return;
+          }
+        } catch (e) {
+          if ([401, 403, 404, 410].includes(e.status)) return; // the share is gone, expired or used up
+          errors++;
+        }
+        if (errors >= 3 || Date.now() - began > 180_000) {
+          $$("[data-preparing]", app).forEach((b) => (b.hidden = true));
+          note(`<span class="danger-text">We couldn't prepare the ZIP. You can still download the files one by one.</span>
+            <button type="button" class="btn tertiary sm" data-zipretry>${I("rotate-cw")}Retry</button>`);
+          $$("[data-zipretry]", app).forEach((b) => (b.onclick = () => {
+            $$("[data-preparing]", app).forEach((x) => (x.hidden = false));
+            note(h("The ZIP is being built. You can download single files now."));
+            startPoll();
+          }));
           return;
         }
-      } catch {}
-      setTimeout(poll, 2500);
+        setTimeout(poll, 2500);
+      };
+      setTimeout(poll, 1500);
     };
-    setTimeout(poll, 1500);
+    startPoll();
   }
 }
 
@@ -1287,14 +1374,18 @@ function previewFile(f, withTok) {
   const k = kind(f), view = h(withTok(f.view_url));
   const body = k.preview === "image" ? `<div class="pv-image"><img src="${view}" alt="${h(f.name)}"></div>`
     : k.preview === "pdf" ? `<div class="pv-body"><div class="pv-note">${I("globe")}Shown in your browser's PDF viewer</div><iframe class="pv-frame" src="${view}" title="${h(f.name)}"></iframe></div>`
-    : k.preview === "video" ? `<video class="pv-media" src="${view}" controls autoplay></video>`
+    : k.preview === "video" ? `<div class="pv-video"><video src="${view}" controls autoplay></video></div>`
     : k.preview === "audio" ? `<audio src="${view}" controls autoplay style="width:100%"></audio>`
     : `<pre class="pv-text" id="pv-text"><span>Loading…</span></pre>`;
   modal({
-    title: f.name, subtitle: `${k.label} · ${size(f.size)}`, cls: "wide sheet", body,
+    title: f.name, subtitle: `${k.label} · ${size(f.size)}`, cls: (k.preview === "text" ? "wide" : "xwide") + " sheet preview", body, focus: "close",
     foot: `<a class="btn secondary" href="${view}" target="_blank" rel="noopener">${I("external-link")}Open in new tab</a>
       <a class="btn" href="${h(withTok(f.download_url))}">${I("download")}Download · ${size(f.size)}</a>`,
     mount: async ({ body: b }) => {
+      const video = $("video", b);
+      if (video) video.addEventListener("error", () => {
+        video.closest(".pv-video").innerHTML = `<div class="pv-fail">${I("circle-alert")}<span>This video can't play in your browser. Download it to watch.</span></div>`;
+      });
       const pre = $("#pv-text", b);
       if (!pre) return;
       try {
@@ -1342,7 +1433,7 @@ function inlineSelect(id, label, options, value) {
     `<option value="${v}" ${v === value ? "selected" : ""}>${h(l)}</option>`).join("")}</select></label>`;
 }
 
-const SENT_COLS = "minmax(0,1fr) 352px 104px 50px 72px 72px";
+const SENT_COLS = "minmax(0,1fr) 352px 104px 50px 80px 72px";
 function accessBadges(s) {
   return [
     s.created_via ? badge("Agent", "accent", "bot") : "",
@@ -1354,6 +1445,8 @@ function accessBadges(s) {
 function sentTab(shares, reload) {
   const hub = $("#hub");
   if (!shares.length) {
+    // The empty block has the Share files button; phones drop the header's copy (desktop keeps it, as designed).
+    $(".page").classList.add("sent-empty");
     hub.innerHTML = emptyState("upload", "Nothing shared yet.", `<a class="btn" href="/upload" data-link>${I("upload")}Share files</a>`);
     return;
   }
@@ -1379,10 +1472,13 @@ function sentTab(shares, reload) {
       .sort((a, b) => sort === "big" ? b.size - a.size
         : sort === "exp" ? (a.expires_at || Infinity) - (b.expires_at || Infinity) : b.created_at - a.created_at);
     $("#rows").innerHTML = list.length ? list.map((s) => {
-      const meta = s.created_via ? `${h(s.created_via)}${s.metadata && s.metadata.task ? " · task " + h(s.metadata.task) : ""}` : h(shareMeta(s));
+      const agent = s.created_via ? `${s.created_via}${s.metadata && s.metadata.task ? " · task " + s.metadata.task : ""}` : "";
+      // Phones show "3 files · 2.4 MB · 1 hour ago" (no type list, so the size never wraps).
+      const short = agent ? `${s.created_via} · ${size(s.size)} · ${ago(s.created_at)}`
+        : `${s.file_count > 1 ? plural(s.file_count, "file") : kind(s.files[0] || { name: "" }).label} · ${size(s.size)} · ${ago(s.created_at)}`;
       return `<div class="tr" role="row">
         <div class="td c-name"><div class="namecell">${shareIcon(s)}<div class="text"><a class="title" href="/s/${encodeURIComponent(s.id)}" data-link>${h(shareTitle(s))}</a>
-          <span class="meta">${meta}<span class="m-only"> · ${size(s.size)} · ${ago(s.created_at)}</span></span></div></div></div>
+          <span class="meta">${dm(agent || shareMeta(s), short)}</span></div></div></div>
         <div class="td wrap">${accessBadges(s)}</div>
         <div class="td muted m-hide">${ago(s.created_at)}</div>
         <div class="td r m-hide">${s.views}</div>
@@ -1426,7 +1522,7 @@ function deleteShare(s, reload) {
   });
 }
 
-const RECEIVED_COLS = "minmax(0,1fr) 160px 200px 116px 56px 72px";
+const RECEIVED_COLS = "minmax(0,1fr) 160px 184px 112px 88px 72px";
 function receivedTab(received, seen, reload) {
   const hub = $("#hub");
   if (!received.length) {
@@ -1443,9 +1539,9 @@ function receivedTab(received, seen, reload) {
         <div class="td c-name"><div class="namecell">${shareIcon(s)}<div class="text">
           <div class="title-row"><a class="title" href="/s/${encodeURIComponent(s.id)}" data-link>${h(shareTitle(s))}</a>${s.created_at > seen ? '<span class="new-pill">New</span>' : ""}</div>
           ${s.description ? `<span class="quote">“${h(s.description)}”</span>` : `<span class="meta">${plural(s.file_count, "file")}</span>`}</div></div></div>
-        <div class="td"><span class="lbl-m">From&nbsp;</span>${h(s.sender || "Someone")}</div>
+        <div class="td"><span class="lbl-m">From&nbsp;</span>${s.sender ? h(s.sender) : '<span class="muted">No name given</span>'}</div>
         <div class="td col"><a href="/shares/links" data-link class="row nowrap small">${I("inbox")}${h(s.via.name || "Upload link")}</a>
-          <span class="row nowrap small warning-text">${I("clock")}Deleted ${h(dateLong(s.via.expires_at))}</span></div>
+          <span class="row nowrap small warning-text" title="Deleted with the upload link on ${h(dateLong(s.via.expires_at))}">${I("clock")}Deletes ${h(dateDay(s.via.expires_at))}</span></div>
         <div class="td muted">${ago(s.created_at)}</div>
         <div class="td r">${size(s.size)}</div>
         <div class="td c-act"><div class="tactions">${download ? `<a class="icon-btn" href="${h(download)}" aria-label="Download" data-tip="Download">${I("download")}</a>` : ""}${moreBtn(`data-menu="${h(s.id)}"`)}</div></div>
@@ -1474,23 +1570,29 @@ function linksTab(links, reload) {
   }
   hub.innerHTML = `<div class="table" style="--cols:${LINK_COLS}" role="table" aria-label="Your upload links">
     <div class="tr head" role="row"><div class="td">Name</div><div class="td">Uses</div><div class="td">Expires</div><div class="td">Max size</div><div class="td">Received</div><div class="td"></div></div>
-    ${links.map((r) => `<div class="tr" role="row">
-      <div class="td c-name"><div class="namecell"><span class="tile">${I("inbox")}</span><div class="text"><span class="title">${h(r.name || "Upload link")}</span>
+    ${links.map((r) => {
+      // A used-up link can't take more files: don't offer to send it on. What came through stays reachable.
+      const used = r.remaining_uses <= 0;
+      return `<div class="tr ${used ? "used-up" : ""}" role="row">
+      <div class="td c-name"><div class="namecell"><span class="tile ${used ? "neutral" : ""}">${I("inbox")}</span><div class="text"><span class="title">${h(r.name || "Upload link")}</span>
         <span class="meta mono small">${h(r.link.replace(/^https?:\/\//, "").slice(0, 26))}…</span></div></div></div>
-      <div class="td">${r.remaining_uses} left</div>
+      <div class="td">${used ? badge("Used up") : `${r.remaining_uses} left`}</div>
       <div class="td col"><span>${h(dateLong(r.expires_at).replace(/^\w+, /, ""))}</span><span class="small muted">${inRel(r.expires_at)}</span></div>
       <div class="td">${size(r.max_share_size)}</div>
       <div class="td">${r.shares.length ? `<a class="badge accent" href="/shares/received" data-link>${I("inbox")}${r.shares.length} received</a>` : badge("Nothing yet")}</div>
-      <div class="td c-act"><div class="tactions"><button class="btn secondary sm" data-copy="${h(r.link)}" data-copy-msg="Upload link copied">${I("copy")}Copy link</button>${moreBtn(`data-menu="${h(r.id)}"`)}</div></div>
-    </div>`).join("")}
+      <div class="td c-act"><div class="tactions">${used ? "" : `<button class="btn secondary sm" data-copy="${h(r.link)}" data-copy-msg="Upload link copied">${I("copy")}Copy link</button>`}${moreBtn(`data-menu="${h(r.id)}"`)}</div></div>
+    </div>`;
+    }).join("")}
     <div class="tfoot"><div class="note-line warning">${I("clock")}<span>When an upload link expires, the files received through it are deleted. Download anything you want to keep.</span></div></div></div>`;
   bindCopy(hub);
   $$("[data-menu]", hub).forEach((b) => (b.onclick = () => {
     const r = links.find((x) => x.id === b.dataset.menu);
     popMenu(b, [
-      { label: "Open upload page", icon: "external-link", run: () => window.open(r.link, "_blank", "noopener") },
-      { label: "Copy link", icon: "copy", run: async () => { if (await copyText(r.link)) toast("Upload link copied"); } },
-      "-",
+      ...(r.remaining_uses > 0 ? [
+        { label: "Open upload page", icon: "external-link", run: () => window.open(r.link, "_blank", "noopener") },
+        { label: "Copy link", icon: "copy", run: async () => { if (await copyText(r.link)) toast("Upload link copied"); } },
+        "-",
+      ] : r.shares.length ? [{ label: "See received files", icon: "inbox", run: () => go("/shares/received") }, "-"] : []),
       { label: "Delete…", icon: "trash-2", danger: true, run: () => confirmAction({
         title: "Delete this upload link?",
         text: `<b>${h(r.name || "Upload link")}</b> stops working${r.shares.length ? `, and the ${plural(r.shares.length, "share")} received through it ${r.shares.length === 1 ? "is" : "are"} deleted too` : ""}.`,
@@ -1505,8 +1607,10 @@ function linksTab(links, reload) {
 
 function newLinkDialog(done) {
   const max = size(S.info["shares.max_size"]);
+  let created = false;
   modal({
     title: "Request files", subtitle: "Anyone with the link can send you files, no account needed.",
+    onClose: () => { if (created) done(); },
     body: `<form id="nf" class="form" novalidate>
       <div class="field"><label for="l-name">What are you asking for?</label><input id="l-name" name="name" placeholder="e.g. Your signed contract" required maxlength="200">
         <div class="hint">Shown as the title on the upload page.</div></div>
@@ -1543,7 +1647,7 @@ function newLinkDialog(done) {
           });
           bindCopy(m.body);
           $("[data-copy]", m.body).focus();
-          done();
+          created = true; // `done` may navigate, which closes dialogs: run it once this one is closed
         } catch (err) { toast(err.message, "bad"); $("#nf-go", m.el).disabled = false; }
       };
       $("#nf-go", m.el).onclick = submit;
@@ -1557,7 +1661,7 @@ function newLinkDialog(done) {
 function editShare(s, done) {
   const current = s.expires_at ? `${s.expires_at > now() ? "In " + unitSpan(s.expires_at - now()) : "Expired"} · ${dateLong(s.expires_at)}` : "Never";
   modal({
-    title: "Edit share",
+    title: "Edit share", cls: "roomy",
     body: `<form id="ef" class="form" novalidate>
       <div class="field"><label for="e-name">Title</label><input id="e-name" value="${h(s.name)}" maxlength="200" placeholder="${h(fallbackTitle(s.files.map((f) => f.name)))}"></div>
       <div class="field"><label for="e-desc">Message<span class="optional">(optional)</span></label><textarea id="e-desc">${h(s.description)}</textarea></div>
@@ -1646,7 +1750,8 @@ function editFiles(s, done) {
         draw();
         const chunk = Number(S.info["shares.chunk_size"]) || 10_000_000;
         const url = `/api/v1/shares/${encodeURIComponent(s.id)}`;
-        try {
+        const applied = { added: 0, removed: 0 };
+        const addAll = async () => {
           for (const x of adding.filter((y) => y.status !== "done")) {
             x.status = "uploading"; x.pct = 0; draw();
             let offset = 0, id = "";
@@ -1663,22 +1768,35 @@ function editFiles(s, done) {
               x.status = "done";
             } catch (e) {
               x.status = "failed"; x.error = e.status ? e.message : "Upload failed. Check your connection.";
-              throw new Error(`${x.file.name}: ${x.error}`);
+              throw new Error(`Couldn't add ${x.file.name}: ${x.error}`);
             }
+            applied.added++;
           }
+        };
+        const removeAll = async () => {
           for (const fid of [...removing]) {
-            await api("DELETE", `${url}/files/${encodeURIComponent(fid)}`);
+            const f = s.files.find((y) => y.id === fid);
+            try { await api("DELETE", `${url}/files/${encodeURIComponent(fid)}`); }
+            catch (e) { throw new Error(`Couldn't remove ${f ? f.name : "a file"}: ${e.status ? e.message : "check your connection"}`); }
             removing.delete(fid);
-            s.files = s.files.filter((f) => f.id !== fid);
+            s.files = s.files.filter((y) => y.id !== fid);
+            applied.removed++;
           }
+        };
+        // Add first, so a failed upload leaves the share as it was. When the additions only fit after
+        // the removals (a nearly full share), remove first instead.
+        const current = s.files.reduce((a, f) => a + f.size, 0), added = adding.filter((y) => y.status !== "done").reduce((a, x) => a + x.file.size, 0);
+        try {
+          if (current + added > max) { await removeAll(); await addAll(); } else { await addAll(); await removeAll(); }
           toast("Share updated");
           m.close();
           done();
         } catch (e) {
-          toast(e.message, "bad");
+          const did = [applied.added && `added ${plural(applied.added, "file")}`, applied.removed && `removed ${plural(applied.removed, "file")}`].filter(Boolean);
+          toast(`${e.message.replace(/\.$/, "")}.${did.length ? ` Already ${did.join(" and ")}; recipients see that now.` : " Nothing changed."}`, "bad");
           saving = false;
           draw();
-          done(); // what did go through is already visible
+          if (did.length) done(); // what did go through is already visible
         }
       };
       draw();
@@ -1747,7 +1865,7 @@ async function agentsPage(app) {
       <div class="actions"><button class="btn" id="newkey">${I("plus")}New key</button></div></div>
     <div class="section-head"><div class="heading"><h2>API keys</h2><p>Each key acts as you. Revoking a key stops every agent that uses it.</p></div></div>
     <div id="keys"><div class="loading">Loading…</div></div>
-    <div class="card pad-lg"><div class="section-head"><div class="heading"><h2>How agents connect</h2><p>Use the MCP server from any AI client, or call the REST API with curl.</p></div></div>
+    <div class="card pad-lg guide-card"><div class="section-head"><div class="heading"><h2>How agents connect</h2><p>Use the MCP server from any AI client, or call the REST API with curl.</p></div></div>
       <div id="guide-tabs" class="stack"></div></div></div>`;
   $("#newkey").onclick = newKeyDialog;
   await Promise.all([drawKeys(), guideTabs($("#guide-tabs"), "hk_your_key")]);
@@ -1761,6 +1879,9 @@ async function drawKeys() {
   const { keys } = await api("GET", "/api/v1/me/keys");
   const el = $("#keys");
   if (!el) return;
+  // One New key button at a time: the empty block's, or the header's once keys exist.
+  const head = $("#newkey");
+  if (head) head.hidden = !keys.length;
   if (!keys.length) {
     el.innerHTML = emptyState("key-round", "No API keys yet.", `<button class="btn" id="newkey2">${I("plus")}New key</button>`);
     $("#newkey2").onclick = newKeyDialog;
@@ -1837,7 +1958,7 @@ function newKeyDialog() {
 }
 
 async function docsPage(app) {
-  app.innerHTML = `<div class="page docs"><div class="card pad-lg">
+  app.innerHTML = `<div class="page docs"><div class="card pad-lg public-guide">
       <div class="heading"><h1>Connect an AI agent</h1><p class="subtitle" style="margin-top:6px">Agents can upload files, share links, read what people send and create upload links.</p></div>
       <div class="alert center-y">${I("info")}<div class="text"><b>Sign in to create an API key.</b><span>You can create keys on the Agents page once you're signed in.</span></div>
         <a class="btn secondary sm" href="/signin?next=/agents" data-link>Sign in</a></div>
@@ -1890,10 +2011,16 @@ async function adminFrame(app, active) {
   app.innerHTML = `<div class="page">
     <div class="page-head"><div class="heading"><h1>Admin</h1><p class="subtitle">Manage people, shares and settings for ${h(baseHost())}.</p></div></div>
     <div><nav class="tabs" id="atabs" aria-label="Admin"></nav></div><div id="admin" class="stack"><div class="loading">Loading…</div></div></div>`;
-  const st = await api("GET", "/api/v1/admin/stats");
-  const t = (href, label, count) => `<a href="${href}" data-link class="${active === href ? "on" : ""}" ${active === href ? 'aria-current="page"' : ""}>${label}${count !== undefined ? `<span class="count">${count}</span>` : ""}</a>`;
-  $("#atabs").innerHTML = t("/admin", "Overview") + t("/admin/users", "Users", st.users) + t("/admin/shares", "All shares", st.shares) + t("/admin/settings", "Settings &amp; branding");
+  const t = (href, label, key) => `<a href="${href}" data-link class="${active === href ? "on" : ""}" ${active === href ? 'aria-current="page"' : ""}>${label}${key ? `<span class="count" data-count="${key}"></span>` : ""}</a>`;
+  $("#atabs").innerHTML = t("/admin", "Overview") + t("/admin/users", "Users", "users") + t("/admin/shares", "All shares", "shares") + t("/admin/settings", "Settings &amp; branding");
+  const st = await refreshAdminCounts();
   return { el: $("#admin"), st };
+}
+/** Tab counts come from the server's stats (completed shares), and refresh after changes. */
+async function refreshAdminCounts() {
+  const st = await api("GET", "/api/v1/admin/stats");
+  $$("#atabs [data-count]").forEach((c) => (c.textContent = st[c.dataset.count]));
+  return st;
 }
 
 async function adminOverview(app) {
@@ -1902,8 +2029,9 @@ async function adminOverview(app) {
   el.innerHTML = `<div class="stats">${stat("Shares", st.shares, "share-2")}${stat("Files", st.files, "files")}${stat("Stored", size(st.bytes), "hard-drive")}${stat("Users", st.users, "users")}</div>
     <div class="card flush"><div class="card-head"><div class="heading"><h3>System</h3><p>How this server is set up. Change it under Settings &amp; branding.</p></div></div>
       <div class="kv-table table" style="--cols:192px minmax(0,1fr);border:0;border-radius:0;box-shadow:none">
-        <div class="tr"><div class="td">${I("database")}Storage</div><div class="td">${h(st.storage)}</div></div>
-        <div class="tr"><div class="td">${I("folder")}Data folder</div><div class="td mono small">${h(st.data_dir)}</div></div>
+        <div class="tr"><div class="td">${I("database")}Storage</div><div class="td wrap-any">${h(String(st.storage).replace(/\s+\/.*$/, ""))}
+          ${/\s\//.test(st.storage) ? `<span class="mono small" title="${h(st.storage.replace(/^[^/]*/, ""))}">${h(st.storage.replace(/^[^/]*/, ""))}</span>` : ""}</div></div>
+        <div class="tr"><div class="td">${I("folder")}Data folder</div><div class="td mono small wrap-any" title="${h(st.data_dir)}">${h(st.data_dir)}</div></div>
         <div class="tr"><div class="td">${I("globe")}Public address</div><div class="td mono small">${h(S.info["server.public_url"])}</div></div>
         <div class="tr"><div class="td">${I("info")}Version</div><div class="td">${h(st.version)}</div></div>
       </div></div>`;
@@ -1938,14 +2066,18 @@ function addUserDialog() {
         try {
           const r = await api("POST", "/api/v1/admin/users", { username: f.username.trim(), display_name: f.display_name.trim(), email: f.email.trim(), password: f.password, is_admin: !!f.is_admin });
           toast("User added");
-          drawUsers();
+          drawUsers(r.user.id);
+          refreshAdminCounts();
           const name = shownName(r.user);
           m.set({
             title: "User added", subtitle: "",
             body: `<p>${h(name)} can sign in as <b>${h(r.user.username)}</b>.</p>
               ${r.password ? `<div class="field"><span class="label">Generated password</span><div class="row nowrap"><div class="readout grow">${I("key-round")}<span class="value mono">${h(r.password)}</span></div>
                 <button class="btn" data-copy="${h(r.password)}" data-copy-msg="Password copied">${I("copy")}Copy password</button></div></div>
-                <div class="alert">${I("info")}<div class="text"><b>${S.info.smtp_enabled ? "An invite email with this password was sent." : "Email is off, so give it to them yourself."}</b><span>It won't be shown again.</span></div></div>` : ""}`,
+                <div class="alert">${I("info")}<div class="text">${S.info.smtp_enabled
+                  // Mail goes out in the background and a failure is only logged: don't claim it arrived.
+                  ? `<b>Sending an invite to ${h(r.user.email)}.</b><span>If it doesn't arrive, give them this password yourself. It won't be shown again.</span>`
+                  : `<b>Email is off, so give it to them yourself.</b><span>It won't be shown again.</span>`}</div></div>` : ""}`,
             foot: `<button type="button" class="btn secondary" data-close>Done</button>`,
           });
           bindCopy(m.body);
@@ -1962,7 +2094,7 @@ function addUserDialog() {
     },
   });
 }
-async function drawUsers() {
+async function drawUsers(newId = "") {
   const { users } = await api("GET", "/api/v1/admin/users");
   const list = $("#list");
   if (!list) return;
@@ -1976,7 +2108,7 @@ async function drawUsers() {
       ${shown.length ? shown.map((u) => {
         const me = u.id === S.me.id;
         return `<div class="tr" role="row"><div class="td c-name"><div class="namecell">${avatar(shownName(u))}<div class="text">
-            <div class="title-row"><span class="title">${h(shownName(u))}</span>${me ? badge("You") : ""}</div><span class="meta">${h(u.username)} · ${h(u.email)}</span></div></div></div>
+            <div class="title-row"><span class="title">${h(shownName(u))}</span>${me ? badge("You") : ""}${u.id === newId ? '<span class="new-pill">New</span>' : ""}</div><span class="meta">${h(u.username)} · ${h(u.email)}</span></div></div></div>
           <div class="td">${u.is_admin ? badge("Administrator", "accent", "shield-check") : '<span class="muted">Member</span>'}</div>
           <div class="td muted">${ago(u.created_at)}</div>
           <div class="td c-act"><div class="tactions">${me ? "" : moreBtn(`data-menu="${h(u.id)}" aria-label="Actions for ${h(shownName(u))}"`)}</div></div></div>`;
@@ -1990,7 +2122,7 @@ function userMenu(anchor, u) {
   const name = shownName(u);
   popMenu(anchor, [
     { label: u.is_admin ? "Remove administrator" : "Make administrator", icon: "shield", run: async () => {
-      try { await api("PATCH", `/api/v1/admin/users/${encodeURIComponent(u.id)}`, { is_admin: !u.is_admin }); toast("User updated"); drawUsers(); }
+      try { await api("PATCH", `/api/v1/admin/users/${encodeURIComponent(u.id)}`, { is_admin: !u.is_admin }); toast("User updated"); drawUsers(); refreshAdminCounts(); }
       catch (e) { toast(e.message, "bad"); }
     } },
     { label: "Set password…", icon: "key-round", run: () => modal({
@@ -2012,7 +2144,7 @@ function userMenu(anchor, u) {
       text: `${h(firstName(name))} and all their shares, upload links and API keys are deleted for good. This can't be undone.`,
       target: targetBox(avatar(name, "sm"), name, `${u.username} · ${u.email} · ${u.is_admin ? "Administrator" : "Member"}`),
       action: "Delete user",
-      run: async () => { await api("DELETE", `/api/v1/admin/users/${encodeURIComponent(u.id)}`); toast("User and their shares deleted"); drawUsers(); },
+      run: async () => { await api("DELETE", `/api/v1/admin/users/${encodeURIComponent(u.id)}`); toast("User and their shares deleted"); drawUsers(); refreshAdminCounts(); },
     }) },
   ]);
 }
@@ -2023,7 +2155,7 @@ async function adminShares(app) {
   const total = shares.reduce((a, s) => a + s.size, 0);
   el.innerHTML = `<div class="section-head"><div class="heading"><h2>All shares</h2><p>Every share on this server, including unfinished and removed ones.</p></div></div>
     <div class="toolbar"><div class="input search">${I("search")}<input type="search" id="q" placeholder="Search title, file or person" aria-label="Search shares"></div>
-      <span class="count-line">${plural(shares.filter((s) => s.completed !== false).length, "share")}${shares.some((s) => s.completed === false) ? ` + ${shares.filter((s) => s.completed === false).length} unfinished` : ""} · ${size(total)} stored</span></div>
+      <span class="count-line">${shares.filter((s) => s.completed !== false).length} completed${shares.some((s) => s.completed === false) ? ` · ${shares.filter((s) => s.completed === false).length} unfinished` : ""} · ${size(total)} stored</span></div>
     <div id="list"></div>`;
   const reload = () => adminShares(app);
   const status = (s) => {
@@ -2035,7 +2167,7 @@ async function adminShares(app) {
   const by = (s) => s.creator ? `<div class="namecell" style="gap:8px">${avatar(s.creator_name || s.creator, "sm")}<div class="text"><span>${h(s.creator_name || s.creator)}</span>
       ${s.created_via ? `<span class="meta caption">via ${h(s.created_via)}</span>` : ""}</div></div>`
     : s.received_by || s.sender ? `<div class="namecell" style="gap:8px"><span class="avatar sm" style="background:none;color:var(--text-muted)">${I("link")}</span><div class="text">
-      <span>Submitted as ${h(s.sender || "someone")}</span>${s.received_by ? `<span class="meta caption">via ${h(s.received_by)}'s upload link</span>` : ""}</div></div>`
+      <span>${s.sender ? `Submitted as ${h(s.sender)}` : '<span class="muted">No name given</span>'}</span>${s.received_by ? `<span class="meta caption">via ${h(s.received_by)}'s upload link</span>` : ""}</div></div>`
     : `<span class="muted">Anonymous</span>`;
   const draw = () => {
     const q = $("#q").value.toLowerCase();
@@ -2111,7 +2243,7 @@ async function adminSettings(app) {
   const groups = [];
   for (const d of list) if (!groups.includes(d.group)) groups.push(d.group);
   const changes = {};
-  const rowHtml = (d, extra = "") => `<div class="setting ${d.kind === "longtext" ? "wide-ctl" : ""}" data-row="${h(d.key)}" ${extra}>
+  const rowHtml = (d, extra = "") => `<div class="setting" data-row="${h(d.key)}" ${extra}>
       <div class="what"><label for="s-${h(d.key.replace(/\./g, "-"))}">${h(settingLabel(d))}<span class="unsaved" hidden>Unsaved</span></label>
         ${d.help ? `<div class="help">${h(d.help)}</div>` : ""}
         ${d.editable && d.overridden ? `<button type="button" class="reset" data-reset="${h(d.key)}">${I("rotate-cw")}Reset to default</button>` : ""}</div>
@@ -2128,7 +2260,7 @@ async function adminSettings(app) {
         <div class="tr head"><div class="td">Setting</div><div class="td">Value</div><div class="td">Set with</div></div>
         ${items.map((d) => {
           const shown = d.kind === "secret" ? (d.is_set ? "••••••••" : "(not set)") : d.value || "(default)";
-          return `<div class="tr"><div class="td col"><b>${h(settingLabel(d))}</b><span>${h(d.help)}</span></div><div class="td mono small ellipsis">${h(shown)}</div>
+          return `<div class="tr"><div class="td col"><b>${h(settingLabel(d))}</b><span>${h(d.help)}</span></div><div class="td mono small wrap-any" title="${h(shown)}">${h(shown)}</div>
             <div class="td"><span class="env" title="${h(d.env)}">${h(d.env)}</span></div></div>`;
         }).join("")}</div></div>`;
     }
@@ -2186,9 +2318,17 @@ async function adminSettings(app) {
     pv.innerHTML = `<div class="pv-bar">${markHtml(letters)}<span>${h(name)}</span><span class="sp"></span>
         <span class="pv-nav">${I("book-open")}Agent docs <span class="btn on-chrome sm">Sign in</span> Sign up</span></div>
       <div class="pv-home">${markHtml(letters, "lg")}<h3>${h(name)}</h3><div class="muted">${h(current("brand.tagline") || "")}</div>
-        <div class="card pv-card"><div class="row"><span class="tile sm">${I("link")}</span><b>Got a link?</b></div>
-          <div class="row nowrap"><div class="readout grow placeholder">${I("link")}<span class="value">${h(baseHost())}/s/…</span></div><span class="btn sm">${I("arrow-right")}Open link</span></div></div></div>
-      ${current("brand.footer") ? `<div class="pv-foot">${h(current("brand.footer"))}</div>` : ""}`;
+        <div class="pv-cards">
+          <div class="card pv-card"><div class="row"><span class="tile sm">${I("link")}</span><b>Got a link?</b></div>
+            <span class="muted small">Paste it to open the files someone shared with you.</span>
+            <div class="row nowrap"><div class="readout grow placeholder">${I("link")}<span class="value">${h(baseHost())}/s/…</span></div><span class="btn sm">${I("arrow-right")}Open link</span></div></div>
+          <div class="card pv-card"><div class="row"><span class="tile sm">${I("share-2")}</span><b>Share files</b></div>
+            <span class="muted small">Send files with a link, ask people for files, and let AI agents do both.</span>
+            <div class="row"><span class="btn secondary sm">Sign in</span><span class="btn tertiary sm">Create an account</span></div></div>
+        </div>
+        <ul class="pv-features">${[["clock", "Links that expire"], ["lock", "Passwords & view limits"], ["inbox", "Upload links"], ["bot", "Built for agents"]]
+          .map(([ic, t]) => `<li><span class="tile sm">${I(ic)}</span><b>${h(t)}</b></li>`).join("")}</ul></div>
+      ${current("brand.footer") || current("brand.support_url") ? `<div class="pv-foot">${[current("brand.footer") ? h(current("brand.footer")) : "", current("brand.support_url") ? '<span class="link">Help &amp; legal</span>' : ""].filter(Boolean).join(" · ")}</div>` : ""}`;
     const c = $("#pv-controls");
     c.style.cssText = pv.style.cssText;
     c.innerHTML = `<span>${p.surfaceRatio < 3 ? "Controls use the darker shade" : "Controls"}</span>
@@ -2268,6 +2408,9 @@ async function adminSettings(app) {
     nav();
   };
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.body.classList.contains("menu-open")) { closeMobileMenu(); nav(); } });
+  // File-type tiles: show a thumbnail once it has loaded; keep the type label when it can't.
+  document.addEventListener("load", (e) => { if (e.target.matches && e.target.matches(".file-icon img")) e.target.parentNode.classList.add("has-img"); }, true);
+  document.addEventListener("error", (e) => { if (e.target.matches && e.target.matches(".file-icon img")) e.target.remove(); }, true);
   document.addEventListener("click", (e) => {
     // composedPath is fixed at dispatch: the menu button's icon may already have been replaced.
     const inside = e.composedPath().some((el) => el.id === "mobile-menu" || el.id === "menu");

@@ -71,6 +71,7 @@ image name in the compose files.
 | Cloudflare R2 | as S3 with `APP_STORAGE_ENDPOINT=https://<account>.r2.cloudflarestorage.com`, `APP_STORAGE_REGION=auto` |
 | Backblaze B2 | as S3 with `APP_STORAGE_ENDPOINT=https://s3.<region>.backblazeb2.com` |
 | Wasabi / DigitalOcean Spaces | as S3 with the provider's endpoint and region |
+| Hetzner Object Storage | as S3 with `APP_STORAGE_ENDPOINT=https://fsn1.your-objectstorage.com`, `APP_STORAGE_REGION=fsn1` (or `nbg1`, `hel1`) |
 | Google Cloud Storage | `APP_STORAGE_BACKEND=gcs`, `APP_STORAGE_BUCKET`, `APP_STORAGE_GCS_SERVICE_ACCOUNT=/path/key.json` |
 | Azure Blob Storage | `APP_STORAGE_BACKEND=azure`, `APP_STORAGE_BUCKET=<container>`, `APP_STORAGE_AZURE_ACCOUNT`, `APP_STORAGE_AZURE_KEY` |
 

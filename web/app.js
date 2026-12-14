@@ -1,8 +1,8 @@
-/* Web app: upload, share pages, upload links, my shares, API keys & account,
-   agent docs, and admin pages (overview, users, all shares, settings & branding). */
+/* Web app: upload, share pages, upload-link pages, Shares (sent, received, upload links),
+   Agents (API keys + connection guide), profile, and admin (overview, users, all shares, settings). */
 "use strict";
 
-const S = { info: null, token: localStorage.getItem("session") || "", me: null };
+const S = { info: null, token: localStorage.getItem("session") || "", me: null, newReceived: 0 };
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -26,13 +26,51 @@ function when(ts) {
   const s = `${n} ${unit}${n === 1 ? "" : "s"}`;
   return d >= 0 ? "in " + s : s + " ago";
 }
+/** "in 7d", "in 3h": for tight table cells. */
+function inShort(ts) {
+  const d = Math.max(0, ts - Date.now() / 1000);
+  return "in " + (d < 3600 ? Math.max(1, Math.round(d / 60)) + "m" : d < 86400 ? Math.round(d / 3600) + "h" : d < 86400 * 60 ? Math.round(d / 86400) + "d" : Math.round(d / (86400 * 30)) + "mo");
+}
+function fmtDate(ts) {
+  return new Date(ts * 1000).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+}
 function ext(name) {
   const m = /\.([a-z0-9]{1,5})$/i.exec(name || "");
-  return m ? m[1] : "file";
+  return m ? m[1].toLowerCase() : "";
 }
+function initial(name) { return h(([...String(name || "?").trim()][0] || "?").toUpperCase()); }
+function plural(n, word) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
+
+const KIND_BY_EXT = {
+  pdf: "PDF document", xlsx: "Excel spreadsheet", xls: "Excel spreadsheet", ods: "Spreadsheet", numbers: "Spreadsheet",
+  csv: "CSV table", docx: "Word document", doc: "Word document", odt: "Document", rtf: "Document", pages: "Document",
+  pptx: "PowerPoint", ppt: "PowerPoint", odp: "Presentation", key: "Keynote", zip: "Zip archive", rar: "Archive",
+  "7z": "Archive", gz: "Archive", tgz: "Archive", tar: "Archive", md: "Markdown", txt: "Text", log: "Log file",
+  json: "JSON", yaml: "YAML", yml: "YAML", toml: "TOML", xml: "XML", html: "Web page", svg: "SVG image",
+};
+/** Plain-language type, a short tag, a colour class and how (if at all) the page can preview it. */
+function kind(f) {
+  const e = ext(f.name), m = String(f.mime || "").toLowerCase();
+  const preview = /^image\/(png|jpeg|gif|webp|avif|svg\+xml)$/.test(m) ? "image" : m === "application/pdf" ? "pdf"
+    : m.startsWith("video/") ? "video" : m.startsWith("audio/") ? "audio"
+    : m.startsWith("text/") || m === "application/json" || /^(md|json|csv|log|ya?ml|toml|txt)$/.test(e) ? "text" : null;
+  const label = KIND_BY_EXT[e] || { image: "Image", video: "Video", audio: "Audio", text: "Text" }[preview] || (e ? e.toUpperCase() + " file" : "File");
+  const cls = preview === "image" ? "k-image" : preview === "pdf" ? "k-pdf" : /^(xlsx?|ods|csv|numbers)$/.test(e) ? "k-sheet"
+    : preview === "video" || preview === "audio" ? "k-media" : /^(zip|rar|7z|gz|tgz|tar)$/.test(e) ? "k-archive" : "";
+  return { label, preview, tag: e || "file", cls };
+}
+/** "a.pdf + 2 more", with names in the server's order (case-insensitive), so drafts and results agree. */
+function fallbackTitle(names) {
+  const first = names.reduce((a, b) => (a === null || b.toLowerCase() < a.toLowerCase() ? b : a), null);
+  return !names.length ? "" : names.length === 1 ? first : `${first} + ${names.length - 1} more`;
+}
+/** Shares without a title are named after their files, never their random id. */
+function shareTitle(s) { return s.name || fallbackTitle((s.files || []).map((f) => f.name)) || s.id; }
+
 function toast(msg, kind = "") {
   const t = document.createElement("div");
   t.className = "toast " + kind;
+  t.setAttribute("role", kind === "bad" ? "alert" : "status");
   t.textContent = msg;
   $("#toasts").appendChild(t);
   setTimeout(() => t.remove(), 4200);
@@ -43,20 +81,6 @@ async function copy(text, what = "Copied to clipboard") {
 }
 function bindCopy(root = document) {
   $$("[data-copy]", root).forEach((b) => (b.onclick = () => copy(b.dataset.copy, b.dataset.copyMsg || "Copied to clipboard")));
-}
-/** Two-step delete buttons: first click arms, second click runs. */
-function armed(btn, run) {
-  btn.onclick = async () => {
-    if (!btn.dataset.armed) {
-      btn.dataset.armed = "1";
-      const old = btn.textContent;
-      btn.textContent = "Confirm?";
-      setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = old; } }, 3500);
-      return;
-    }
-    btn.disabled = true;
-    try { await run(); } catch (e) { toast(e.message, "bad"); btn.disabled = false; }
-  };
 }
 
 async function api(method, path, body, extra = {}) {
@@ -83,12 +107,16 @@ async function api(method, path, body, extra = {}) {
 }
 
 function signOutLocal() {
-  S.token = ""; S.me = null;
+  S.token = ""; S.me = null; S.newReceived = 0;
   localStorage.removeItem("session");
 }
 
 function go(path) {
   history.pushState({}, "", path);
+  render();
+}
+function redirect(path) {
+  history.replaceState({}, "", path);
   render();
 }
 document.addEventListener("click", (e) => {
@@ -101,18 +129,76 @@ document.addEventListener("click", (e) => {
 });
 window.addEventListener("popstate", render);
 
-function modal(title, html, mount) {
+function modal(title, html, mount, { wide = false, onClose = null } = {}) {
   const back = document.createElement("div");
   back.className = "modal-back";
-  back.innerHTML = `<div class="modal card" role="dialog" aria-modal="true" aria-label="${h(title)}">
-    <div class="spread"><h2 style="margin:0">${h(title)}</h2><button class="btn ghost small" data-close aria-label="Close">✕</button></div>
+  back.innerHTML = `<div class="modal card ${wide ? "wide" : ""}" role="dialog" aria-modal="true" aria-label="${h(title)}">
+    <div class="spread modal-head"><h2 style="margin:0">${h(title)}</h2><button class="btn ghost small" data-close aria-label="Close">✕</button></div>
     <div class="modal-body">${html}</div></div>`;
   document.body.appendChild(back);
-  const close = () => back.remove();
+  const esc = (e) => { if (e.key === "Escape" && !$(".menu-pop")) close(); };
+  const close = () => {
+    if (!back.isConnected) return;
+    back.remove();
+    document.removeEventListener("keydown", esc);
+    if (onClose) onClose();
+  };
   back.addEventListener("click", (e) => { if (e.target === back || e.target.closest("[data-close]")) close(); });
-  document.addEventListener("keydown", function esc(e) { if (e.key === "Escape") { close(); document.removeEventListener("keydown", esc); } });
+  document.addEventListener("keydown", esc);
   if (mount) mount($(".modal-body", back), close);
   return close;
+}
+
+/** Asks before something that can't be undone; `text` is HTML. */
+function confirmAction({ title, text, action = "Delete", run }) {
+  modal(title, `<p>${text}</p><div class="row end" style="margin-top:18px">
+      <button class="btn ghost" data-close>Cancel</button><button class="btn danger-fill" id="cf-go">${h(action)}</button></div>`, (body, close) => {
+    const b = $("#cf-go", body);
+    b.focus();
+    b.onclick = async () => {
+      b.disabled = true;
+      try { await run(); close(); } catch (err) { toast(err.message, "bad"); b.disabled = false; }
+    };
+  });
+}
+
+/** Small dropdown under `anchor`. Items: { label, run, danger } | { head } (HTML) | "-". */
+function popMenu(anchor, items) {
+  const open = $(".menu-pop");
+  if (open) { open._close(); if (open._anchor === anchor) return; }
+  const m = document.createElement("div");
+  m.className = "menu-pop";
+  m.setAttribute("role", "menu");
+  m.innerHTML = items.map((it, n) => it === "-" ? "<hr>" : it.head ? `<div class="menu-head">${it.head}</div>`
+    : `<button type="button" role="menuitem" data-i="${n}" class="${it.danger ? "danger" : ""}">${h(it.label)}</button>`).join("");
+  document.body.appendChild(m);
+  const r = anchor.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(innerWidth - m.offsetWidth - 8, r.right - m.offsetWidth)) + "px";
+  const below = r.bottom + m.offsetHeight + 12 < innerHeight;
+  m.style.top = (below ? r.bottom + 6 : r.top - m.offsetHeight - 6) + scrollY + "px";
+  const buttons = $$("[data-i]", m);
+  const close = () => {
+    m.remove();
+    anchor.setAttribute("aria-expanded", "false");
+    document.removeEventListener("mousedown", outside, true);
+    document.removeEventListener("keydown", keys, true);
+  };
+  const outside = (e) => { if (!m.contains(e.target) && !anchor.contains(e.target)) close(); };
+  const keys = (e) => {
+    if (e.key === "Escape") { e.stopPropagation(); close(); anchor.focus(); }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const i = buttons.indexOf(document.activeElement);
+      buttons[(i + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus();
+    }
+  };
+  m._close = close;
+  m._anchor = anchor;
+  document.addEventListener("mousedown", outside, true);
+  document.addEventListener("keydown", keys, true);
+  buttons.forEach((b) => (b.onclick = () => { close(); items[Number(b.dataset.i)].run(); }));
+  anchor.setAttribute("aria-expanded", "true");
+  if (buttons[0]) buttons[0].focus();
 }
 
 // ------------------------------------------------------------------ chrome
@@ -129,11 +215,6 @@ function setBrand() {
   $("#logo").textContent = logoLetters(i["brand.logo_text"], i["brand.name"]);
   $("#brand-name").textContent = i["brand.name"];
   document.title = i["brand.name"];
-  const foot = [];
-  if (i["brand.footer"]) foot.push(h(i["brand.footer"]));
-  if (i["brand.support_url"]) foot.push(`<a href="${h(i["brand.support_url"])}" target="_blank" rel="noopener">Help &amp; legal</a>`);
-  foot.push(`<a href="/docs" data-link>For AI agents</a>`);
-  $("#footer").innerHTML = foot.join(" · ");
 }
 
 async function refreshInfo() {
@@ -141,32 +222,70 @@ async function refreshInfo() {
   setBrand();
 }
 
+/** Share and upload-link pages belong to their visitors: no account prompts there. */
+function isVisitorPage(p) { return /^\/(s|u)\//.test(p); }
+
 function nav() {
   const p = location.pathname;
-  const link = (href, label, starts) => {
-    const on = starts ? p === href || p.startsWith(href + "/") : p === href;
-    return `<a href="${href}" data-link class="${on ? "active" : ""}">${label}</a>`;
+  const link = (href, label, extra = "") => {
+    const on = p === href || p.startsWith(href + "/");
+    return `<a href="${href}" data-link class="${on ? "active" : ""}">${label}${extra}</a>`;
   };
   let html = "";
   if (S.me) {
-    html = link("/upload", "Upload") + link("/shares", "My shares") + link("/links", "Upload links") +
-      link("/account", "API keys") + link("/docs", "Agent docs") +
-      (S.me.is_admin ? link("/admin", "Admin", true) : "") +
-      `<button class="link" id="signout">Sign out</button>`;
-  } else {
+    const dot = S.newReceived ? `<span class="dot" aria-label="${plural(S.newReceived, "new file share")} received"></span>` : "";
+    html = link("/upload", "Upload") + link("/shares", "Shares", dot) + link("/agents", "Agents") +
+      `<button class="avatar-btn" id="userbtn" aria-haspopup="menu" aria-expanded="false" title="${h(S.me.username)}">${initial(S.me.username)}</button>
+       <div class="mobile-only">${link("/account", "Profile")}${S.me.is_admin ? link("/admin", "Admin") : ""}<button class="link" data-signout>Sign out</button></div>`;
+  } else if (!isVisitorPage(p)) {
     if (S.info["shares.allow_anonymous"]) html += link("/upload", "Upload");
-    html += link("/docs", "Agent docs") + link("/signin", "Sign in");
+    html += link("/signin", "Sign in");
     if (S.info["shares.allow_registration"]) html += `<a class="btn small" href="/signup" data-link>Sign up</a>`;
   }
   $("#nav").innerHTML = html;
-  const so = $("#signout");
-  if (so) so.onclick = async () => { try { await api("POST", "/api/v1/auth/logout"); } catch {} signOutLocal(); document.body.classList.remove("menu-open"); go("/"); };
+  $("#menu").hidden = !html;
+  const signOut = async () => {
+    try { await api("POST", "/api/v1/auth/logout"); } catch {}
+    signOutLocal(); document.body.classList.remove("menu-open"); go("/");
+  };
+  $$("[data-signout]").forEach((b) => (b.onclick = signOut));
+  const ub = $("#userbtn");
+  if (ub) ub.onclick = () => popMenu(ub, [
+    { head: `<b>${h(S.me.username)}</b><div class="muted small">${h(S.me.email)}</div>` },
+    { label: "Profile", run: () => go("/account") },
+    ...(S.me.is_admin ? [{ label: "Admin", run: () => go("/admin") }] : []),
+    "-",
+    { label: "Sign out", run: signOut },
+  ]);
+  // Footer: brand lines, plus the agent guide for signed-out visitors (signed-in people have Agents).
+  const i = S.info, foot = [];
+  if (i["brand.footer"]) foot.push(h(i["brand.footer"]));
+  if (i["brand.support_url"]) foot.push(`<a href="${h(i["brand.support_url"])}" target="_blank" rel="noopener">Help &amp; legal</a>`);
+  if (!S.me && !isVisitorPage(p)) foot.push(`<a href="/docs" data-link>For AI agents</a>`);
+  $("#footer").innerHTML = foot.join(" · ");
+}
+
+/** Counts shares received through the user's upload links since they last looked. */
+async function countNewReceived() {
+  if (!S.me) return;
+  const key = "seen_received:" + S.me.id;
+  if (!localStorage.getItem(key)) localStorage.setItem(key, String(Math.floor(Date.now() / 1000)));
+  try {
+    const { reverse_shares } = await api("GET", "/api/v1/reverse-shares");
+    const seen = Number(localStorage.getItem(key));
+    S.newReceived = reverse_shares.flatMap((r) => r.shares).filter((s) => s.created_at > seen).length;
+  } catch { S.newReceived = 0; }
+}
+function markReceivedSeen() {
+  localStorage.setItem("seen_received:" + S.me.id, String(Math.floor(Date.now() / 1000)));
+  S.newReceived = 0;
 }
 
 async function render() {
   const p = location.pathname;
   const app = $("#app");
   if (S.info.setup_required && p !== "/setup") return go("/setup");
+  $$(".menu-pop").forEach((m) => m._close());
   nav();
   window.scrollTo(0, 0);
   const needUser = (fn) => (S.me ? fn() : go("/signin?next=" + encodeURIComponent(p)));
@@ -177,11 +296,15 @@ async function render() {
     if (p === "/signin") return authPage(app, "signin");
     if (p === "/signup") return authPage(app, "signup");
     if (p === "/setup") return S.info.setup_required ? authPage(app, "setup") : go("/");
-    if (p === "/upload") return S.me || S.info["shares.allow_anonymous"] ? uploadPage(app, null) : go("/signin?next=/upload");
-    if (p === "/shares") return await needUser(() => mySharesPage(app));
-    if (p === "/links") return await needUser(() => linksPage(app));
-    if (p === "/account" || p === "/account/keys") return await needUser(() => accountPage(app));
-    if (p === "/docs") return await docsPage(app);
+    if (p === "/upload") return S.me || S.info["shares.allow_anonymous"] ? uploadPage(app) : go("/signin?next=/upload");
+    if (p === "/shares") return await needUser(() => sharesHub(app, "sent"));
+    if (p === "/shares/received") return await needUser(() => sharesHub(app, "received"));
+    if (p === "/shares/links") return await needUser(() => sharesHub(app, "links"));
+    if (p === "/links") return redirect("/shares/links");
+    if (p === "/agents") return await needUser(() => agentsPage(app));
+    if (p === "/account/keys") return redirect("/agents");
+    if (p === "/account") return await needUser(() => profilePage(app));
+    if (p === "/docs") return S.me ? redirect("/agents") : await docsPage(app);
     if (p === "/admin") return await needAdmin(() => adminOverview(app));
     if (p === "/admin/users") return await needAdmin(() => adminUsers(app));
     if (p === "/admin/shares") return await needAdmin(() => adminShares(app));
@@ -199,27 +322,42 @@ function notFound(app) {
 
 // ------------------------------------------------------------------ home
 
+/** Signed-out front door: open a link you were given, or sign in to share. */
 function home(app) {
   const i = S.info;
-  if (!i["brand.show_home_page"]) return go(S.me ? "/upload" : "/signin");
-  const cta = S.me || i["shares.allow_anonymous"]
-    ? `<a class="btn big" href="/upload" data-link>Upload files</a>`
-    : `<a class="btn big" href="/signin" data-link>Sign in to upload</a>`;
+  if (S.me) return redirect("/upload");
+  if (!i["brand.show_home_page"]) return redirect("/signin");
+  const canUpload = i["shares.allow_anonymous"];
   app.innerHTML = `
-    <section class="hero">
-      <h1>${h(i["brand.name"])}</h1>
-      <p>${h(i["brand.tagline"])}</p>
-      <div class="row" style="justify-content:center">${cta}<a class="btn secondary big" href="${S.me ? "/account" : "/docs"}" data-link>Connect an AI agent</a></div>
-    </section>
-    <div class="grid">
-      ${feature("↗", "Links that expire", "Share any files with one link. Pick when it stops working.")}
-      ${feature("🔒", "Passwords & view limits", "Protect a share with a password or let it work only a few times.")}
-      ${feature("⇣", "Upload links", "Send someone a link so they can upload files to you.")}
-      ${feature("⚙", "Built for agents", "API keys, a simple REST API and an MCP server for AI assistants.")}
-    </div>`;
-}
-function feature(icon, title, text) {
-  return `<div class="feature"><div class="ico">${icon}</div><h3>${h(title)}</h3><p>${h(text)}</p></div>`;
+    <section class="hero"><h1>${h(i["brand.name"])}</h1><p>${h(i["brand.tagline"])}</p></section>
+    <div class="home-grid">
+      <div class="card"><h2>Got a link?</h2><p class="muted">Paste it to open the files someone shared with you.</p>
+        <form id="lf" novalidate><div class="row nowrap"><input id="lnk" aria-label="Share link" placeholder="${h(location.origin)}/s/…" autocomplete="off"><button class="btn">Open</button></div>
+        <div class="field-error" id="lnk-err" role="alert" hidden></div></form></div>
+      <div class="card"><h2>Share files</h2><p class="muted">Send files with a link, ask people for files, and let AI agents do both.</p>
+        <div class="row">${canUpload ? `<a class="btn" href="/upload" data-link>Upload files</a><a class="btn secondary" href="/signin" data-link>Sign in</a>`
+          : `<a class="btn" href="/signin" data-link>Sign in</a>`}
+          ${i["shares.allow_registration"] ? `<a href="/signup" data-link>Create an account</a>` : ""}</div></div>
+    </div>
+    <ul class="features">
+      <li><b>Links that expire</b><span>Pick when a link stops working.</span></li>
+      <li><b>Passwords &amp; view limits</b><span>Control who opens it, and how often.</span></li>
+      <li><b>Upload links</b><span>Let anyone send files to you.</span></li>
+      <li><b>Built for agents</b><span>API keys, REST and MCP. <a href="/docs" data-link>How</a></span></li>
+    </ul>`;
+  $("#lf").onsubmit = (e) => {
+    e.preventDefault();
+    const v = $("#lnk").value.trim();
+    const m = /\/(s|u)\/([A-Za-z0-9_-]{3,64})/.exec(v) || (/^[A-Za-z0-9_-]{3,64}$/.test(v) ? [null, "s", v] : null);
+    if (!m) {
+      const err = $("#lnk-err");
+      err.textContent = "That doesn't look like a share link. It ends in /s/ followed by a code.";
+      err.hidden = false;
+      $("#lnk").setAttribute("aria-invalid", "true");
+      return;
+    }
+    go(`/${m[1]}/${m[2]}`);
+  };
 }
 
 // ------------------------------------------------------------------ auth
@@ -228,7 +366,7 @@ function authPage(app, mode) {
   const i = S.info;
   const titles = { signin: "Welcome back", signup: "Create your account", setup: "Set up " + i["brand.name"] };
   const subs = {
-    signin: "Sign in to upload, manage your shares and create API keys.",
+    signin: "Sign in to upload, manage your shares and connect agents.",
     signup: "It takes a few seconds.",
     setup: "Create the first account. It becomes the administrator, and you can configure everything from here.",
   };
@@ -242,7 +380,8 @@ function authPage(app, mode) {
                    <label for="a-mail">Email</label><input id="a-mail" name="email" type="email" autocomplete="email" required>`
                 : `<label for="a-login">Username or email</label><input id="a-login" name="login" autocomplete="username" required>`}
         <label for="a-pw">Password</label><input id="a-pw" name="password" type="password" autocomplete="${isNew ? "new-password" : "current-password"}" required ${isNew ? 'minlength="8"' : ""}>
-        <div style="margin-top:20px"><button class="btn" style="width:100%">${mode === "signin" ? "Sign in" : mode === "setup" ? "Create admin account" : "Create account"}</button></div>
+        <div class="field-error" id="a-err" role="alert" hidden></div>
+        <div style="margin-top:20px"><button class="btn block">${mode === "signin" ? "Sign in" : mode === "setup" ? "Create admin account" : "Create account"}</button></div>
       </form>
       ${mode === "signin" && i["shares.allow_registration"] ? `<p class="small muted center">No account? <a href="/signup" data-link>Sign up</a></p>` : ""}
       ${mode === "signup" ? `<p class="small muted center">Have an account? <a href="/signin" data-link>Sign in</a></p>` : ""}
@@ -255,6 +394,7 @@ function authPage(app, mode) {
       const r = await api("POST", path, f);
       S.token = r.token; S.me = r.user;
       localStorage.setItem("session", r.token);
+      await countNewReceived();
       if (mode === "setup") {
         S.info.setup_required = false;
         toast("You're the admin. Set the public address and branding here.", "ok");
@@ -262,7 +402,12 @@ function authPage(app, mode) {
       }
       const next = new URLSearchParams(location.search).get("next");
       go(next && next.startsWith("/") ? next : "/upload");
-    } catch (err) { toast(err.message, "bad"); }
+    } catch (err) {
+      const box = $("#a-err");
+      box.textContent = err.message;
+      box.hidden = false;
+      $("#a-pw").select();
+    }
   };
 }
 
@@ -278,212 +423,348 @@ function parseDuration(s) {
   const key = u.startsWith("mo") ? "mo" : u.startsWith("mi") ? "m" : u[0] || "";
   return Number(m[1]) * (mult[key] || 86400);
 }
-function expirationOptions(selected, { never = true, keep = null } = {}) {
+function expirationOptions(selected, { never = true, fromNow = false } = {}) {
   const maxSecs = parseDuration(S.info["shares.max_expiration"]);
-  const opts = EXPIRATIONS.filter(([v, , secs]) => (!maxSecs || secs <= maxSecs) && (never || v !== "never"))
-    .map(([v, l]) => `<option value="${v}" ${v === selected ? "selected" : ""}>${l}</option>`).join("");
-  return (keep ? `<option value="" selected>${h(keep)}</option>` : "") + opts;
+  return EXPIRATIONS.filter(([v, , secs]) => (!maxSecs || secs <= maxSecs) && (never || v !== "never"))
+    .map(([v, l]) => `<option value="${v}" ${v === selected ? "selected" : ""}>${l}${fromNow && v !== "never" ? " from now" : ""}</option>`).join("");
+}
+/** When a share with this expiration would stop working, or 0 for never. */
+function expiryTs(v) {
+  const e = EXPIRATIONS.find(([k]) => k === v);
+  return !e || e[2] === Infinity ? 0 : Math.floor(Date.now() / 1000) + e[2];
 }
 
-// ------------------------------------------------------------------ upload
+// ------------------------------------------------------------------ uploading
 
-function uploadPage(app, reverse) {
-  const i = S.info;
-  const simplified = reverse && reverse.info.simplified;
-  const maxSize = reverse ? reverse.info.max_share_size : i["shares.max_size"];
-  const title = reverse ? (reverse.info.name || "Send files") : "Share files";
-  const subtitle = reverse
-    ? `${reverse.info.owner ? h(reverse.info.owner) + " asked you to upload files. " : ""}Up to ${size(maxSize)}. The link expires ${when(reverse.info.expires_at)}.`
-    : `Up to ${size(maxSize)} per share.`;
-  app.innerHTML = `
-    <div class="card">
-      <h1>${h(title)}</h1>
-      <p class="muted">${subtitle}</p>
-      <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose files"><div class="big">Drop files here</div><div class="muted">or click to choose</div>
-        <input type="file" id="picker" multiple hidden></div>
-      <div class="files" id="files"></div>
-      ${simplified ? "" : `
-      <div class="cols">
-        <div><label for="o-name">Title <span class="hint">(optional)</span></label><input id="o-name" maxlength="200"></div>
-        ${reverse ? "" : `<div><label for="o-exp">Expires</label><select id="o-exp">${expirationOptions(i["shares.default_expiration"])}</select></div>`}
-      </div>
-      <label for="o-desc">Message <span class="hint">(optional)</span></label><textarea id="o-desc" placeholder="Shown on the share page"></textarea>
-      <details class="more"><summary>More options</summary>
-        <div class="cols">
-          <div><label for="o-id">Custom link <span class="hint">(set before adding files)</span></label><input id="o-id" placeholder="e.g. q3-report"></div>
-          <div><label for="o-pw">Password <span class="hint">(optional)</span></label><input id="o-pw" type="password" autocomplete="new-password"></div>
-          <div><label for="o-views">View limit <span class="hint">(optional)</span></label><input id="o-views" type="number" min="1" placeholder="Unlimited"></div>
-          ${i["email.recipients_enabled"] ? `<div><label for="o-rcpt">Email the link to <span class="hint">(comma separated)</span></label><input id="o-rcpt" placeholder="ana@example.com"></div>` : ""}
-        </div>
-      </details>`}
-      <div class="row end" style="margin-top:20px"><span class="muted small" id="up-status"></span><button class="btn big" id="go" disabled>${reverse ? "Send files" : "Create share"}</button></div>
-    </div>`;
-  // Files upload as soon as they are added, into a draft share; the button then applies the
-  // options and publishes it. Drafts nobody finishes are removed by the server's hourly clean-up.
-  const goLabel = reverse ? "Send files" : "Create share";
-  const card = $(".card", app);
-  const chunk = Number(i["shares.chunk_size"]) || 10_000_000;
-  const files = []; // { file, pct, status: queued | uploading | done | failed | removed, id, error }
-  let share = null, running = null, finishing = false, startError = null;
-  const live = () => files.filter((f) => f.status !== "removed");
-  const val = (id) => { const el = $(id); return el ? el.value.trim() : ""; };
-  const owner = (s = share) => ({ headers: { "X-Owner-Key": s.owner_key } });
-  const shareApi = (suffix = "", s = share) => `/api/v1/shares/${encodeURIComponent(s.id)}${suffix}`;
-
-  const drawFiles = () => {
-    if (!card.isConnected) return;
-    const list = live();
-    const total = list.reduce((a, f) => a + f.file.size, 0);
-    $("#files").innerHTML = files.map((f, n) => f.status === "removed" ? "" : `
-      <div class="file"><div class="ext">${h(ext(f.file.name))}</div>
-        <div class="name">${h(f.file.name)}<div class="progress"><div id="p${n}" style="width:${f.pct}%"></div></div>
-          ${f.status === "failed" ? `<div class="small" style="color:var(--bad);white-space:normal">${h(f.error)} <button class="btn ghost small" data-retry="${n}">Retry</button></div>` : ""}</div>
-        <div class="meta">${f.status === "done" ? "✓ " : ""}${size(f.file.size)}</div>
-        <button class="btn ghost small" data-rm="${n}" aria-label="Remove ${h(f.file.name)}">✕</button></div>`).join("") +
-      (list.length ? `<div class="muted small">${list.length} file${list.length > 1 ? "s" : ""}, ${size(total)}${total > maxSize ? ` — <b style="color:var(--bad)">over the ${size(maxSize)} limit</b>` : ""}</div>` : "");
-    const done = list.filter((f) => f.status === "done").length, failed = list.filter((f) => f.status === "failed").length;
-    $("#up-status").textContent = !list.length ? ""
-      : !share && startError && !running ? `Upload paused: ${startError.message}`
-      : failed ? `${failed} failed`
-      : done < list.length ? `Uploading… ${done} of ${list.length} done` : "All files uploaded";
-    if (!finishing) $("#go").disabled = !list.length || total > maxSize;
-    $$("[data-rm]", card).forEach((b) => (b.onclick = () => remove(files[Number(b.dataset.rm)])));
-    $$("[data-retry]", card).forEach((b) => (b.onclick = () => {
-      Object.assign(files[Number(b.dataset.retry)], { status: "queued", pct: 0, id: "", error: "" });
-      drawFiles(); start();
-    }));
+/**
+ * Uploads files as soon as they are added. A new share is created as a draft on the first file
+ * (or `existing` is filled), files go up one at a time, and `finish` applies the options and
+ * publishes the draft. Drafts nobody finishes are removed by the server's hourly clean-up.
+ */
+function uploader({ reverseToken = null, existing = null, customId = () => "", alive = () => true, changed = () => {} } = {}) {
+  const chunk = Number(S.info["shares.chunk_size"]) || 10_000_000;
+  const U = { files: [], share: existing, running: null, startError: null, finishing: false };
+  const owner = (s = U.share) => ({ headers: s && s.owner_key ? { "X-Owner-Key": s.owner_key } : {} });
+  const url = (suffix = "", s = U.share) => `/api/v1/shares/${encodeURIComponent(s.id)}${suffix}`;
+  U.live = () => U.files.filter((f) => f.status !== "removed");
+  U.stats = () => {
+    const l = U.live();
+    return {
+      count: l.length,
+      done: l.filter((f) => f.status === "done").length,
+      failed: l.filter((f) => f.status === "failed").length,
+      bytes: l.reduce((a, f) => a + f.file.size, 0),
+      sent: l.reduce((a, f) => a + (f.status === "done" ? f.file.size : (f.file.size * f.pct) / 100), 0),
+    };
   };
-
-  // The link id is fixed when the draft is created, so the custom link field locks while files exist.
-  const lockLink = () => { const el = $("#o-id"); if (el) { el.dataset.typed = el.value; el.value = share.id; el.readOnly = true; } };
-  const unlockLink = () => { const el = $("#o-id"); if (el) { el.value = el.dataset.typed || ""; el.readOnly = false; } };
-
-  const dropRemote = (f, s = share) =>
-    api("DELETE", shareApi(`/files/${encodeURIComponent(f.id)}`, s), undefined, owner(s)).catch((e) => toast(e.message, "bad"));
+  const dropRemote = (f, s = U.share) =>
+    api("DELETE", url(`/files/${encodeURIComponent(f.id)}`, s), undefined, owner(s)).catch((e) => toast(e.message, "bad"));
 
   const uploadOne = async (f) => {
-    f.status = "uploading"; drawFiles();
+    f.status = "uploading"; changed();
     let offset = 0;
     try {
       do {
         const part = f.file.slice(offset, offset + chunk);
         const q = new URLSearchParams({ name: f.file.name, offset: String(offset), final: String(offset + part.size >= f.file.size) });
         if (f.id) q.set("file_id", f.id);
-        const r = await api("PUT", shareApi(`/files?${q}`), part, owner());
+        const r = await api("PUT", url(`/files?${q}`), part, owner());
         f.id = r.file_id; offset = r.received_bytes;
         f.pct = f.file.size ? Math.round((offset / f.file.size) * 100) : 100;
-        const bar = $("#p" + files.indexOf(f)); if (bar) bar.style.width = f.pct + "%";
+        changed();
       } while (offset < f.file.size && f.status !== "removed");
-      // Removed mid-upload: a finished file is deleted; a partial one is dropped when the share completes.
+      // Removed mid-upload: a finished file is deleted; a partial one is dropped by the server.
       if (f.status === "removed") { if (offset >= f.file.size) await dropRemote(f); return; }
       f.status = "done";
     } catch (e) {
       if (f.status !== "removed") Object.assign(f, { status: "failed", error: e.message });
     }
-    drawFiles();
+    changed();
   };
-
   const pump = async () => {
     try {
-      if (!share) {
-        share = await api("POST", "/api/v1/shares", { id: val("#o-id") || undefined, reverse_share_token: reverse ? reverse.token : undefined });
-        lockLink();
+      if (!U.share) {
+        U.share = await api("POST", "/api/v1/shares", { id: customId() || undefined, reverse_share_token: reverseToken || undefined });
+        changed();
       }
-      startError = null;
+      U.startError = null;
       let f;
-      while (card.isConnected && (f = files.find((x) => x.status === "queued"))) await uploadOne(f);
+      while (alive() && (f = U.files.find((x) => x.status === "queued"))) await uploadOne(f);
     } catch (e) {
-      startError = e; // e.g. the custom link is taken: files stay queued until the next attempt
-      if (!finishing) toast(e.message, "bad");
+      U.startError = e; // e.g. the custom link is taken: files stay queued until the next attempt
+      if (!U.finishing) toast(e.message, "bad");
     }
   };
-  // One upload loop at a time.
-  const start = () => running || (running = pump().finally(async () => { running = null; await discardIfEmpty(); drawFiles(); }));
-
   const discardIfEmpty = async () => {
-    if (!share || running || finishing || live().length) return;
-    const s = share;
-    share = null; unlockLink();
-    await api("DELETE", shareApi("", s), undefined, owner(s)).catch(() => {});
+    if (existing || !U.share || U.running || U.finishing || U.live().length) return;
+    const s = U.share;
+    U.share = null;
+    changed();
+    await api("DELETE", url("", s), undefined, owner(s)).catch(() => {});
   };
-
-  const remove = (f) => {
+  // One upload loop at a time.
+  U.start = () => U.running || (U.running = pump().finally(async () => { U.running = null; await discardIfEmpty(); changed(); }));
+  U.settle = async () => { await U.start(); while (U.running) await U.running; };
+  U.add = (list) => {
+    for (const file of list) U.files.push({ file, pct: 0, status: "queued", id: "", error: "" });
+    changed();
+    U.start();
+  };
+  U.remove = (f) => {
     const was = f.status;
-    f.status = "removed"; drawFiles();
+    f.status = "removed";
+    changed();
     if (was === "done") dropRemote(f).then(discardIfEmpty); else discardIfEmpty();
   };
-
-  const add = (list) => {
-    for (const f of list) files.push({ file: f, pct: 0, status: "queued", id: "", error: "" });
-    drawFiles(); start();
+  U.retry = (f) => { Object.assign(f, { status: "queued", pct: 0, id: "", error: "" }); changed(); U.start(); };
+  /** Waits for running uploads, then applies `patch` and publishes. The draft survives errors. */
+  U.finish = async (patch) => {
+    U.finishing = true;
+    try {
+      await U.settle();
+      if (!U.share) throw U.startError || new Error("The upload could not start");
+      if (U.live().some((f) => f.status === "failed")) throw new Error("Some files failed to upload: retry or remove them first");
+      if (Object.keys(patch).length) await api("PATCH", url(), patch, owner());
+      const done = await api("POST", url("/complete"), undefined, owner());
+      done.owner_key = U.share.owner_key;
+      return done;
+    } finally {
+      U.finishing = false;
+    }
   };
-  const idInput = $("#o-id");
-  if (idInput) idInput.onchange = () => { if (!share && files.some((f) => f.status === "queued")) start(); };
-  const drop = $("#drop"), picker = $("#picker");
+  return U;
+}
+
+function dropZone(prefix = "") {
+  return `<div class="drop" id="${prefix}drop"><span class="drop-text">Drop files here or</span>
+    <button type="button" class="btn secondary" id="${prefix}choose">Choose files</button><input type="file" id="${prefix}picker" multiple hidden></div>`;
+}
+function bindDrop(root, prefix, add) {
+  const drop = $(`#${prefix}drop`, root), picker = $(`#${prefix}picker`, root);
+  $(`#${prefix}choose`, root).onclick = (e) => { e.stopPropagation(); picker.click(); };
   drop.onclick = () => picker.click();
-  drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); picker.click(); } };
   picker.onchange = () => { add(picker.files); picker.value = ""; };
   drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
   drop.ondragleave = () => drop.classList.remove("over");
   drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); add(e.dataTransfer.files); };
-
-  // Waits for uploads still running, then applies the options and publishes the share.
-  // On errors the draft stays, so fixing an option and clicking again does not re-upload.
-  $("#go").onclick = async () => {
-    const btn = $("#go");
-    finishing = true; btn.disabled = true; btn.textContent = "Finishing upload…";
-    try {
-      await start(); // creates the draft if that failed before, uploads anything queued
-      while (running) await running; // files dropped meanwhile
-      if (!share) throw startError || new Error("The upload could not start");
-      if (live().some((f) => f.status === "failed")) throw new Error("Some files failed to upload: retry or remove them first");
-      const patch = {};
-      if (!simplified) {
-        patch.name = val("#o-name");
-        patch.description = val("#o-desc");
-        if (!reverse && val("#o-exp")) patch.expiration = val("#o-exp");
-        if (val("#o-pw")) patch.password = val("#o-pw");
-        if (Number(val("#o-views"))) patch.max_views = Number(val("#o-views"));
-        if (val("#o-rcpt")) patch.recipients = val("#o-rcpt").split(",").map((s) => s.trim()).filter(Boolean);
-      }
-      btn.textContent = reverse ? "Sending…" : "Creating share…";
-      if (Object.keys(patch).length) await api("PATCH", shareApi(), patch, owner());
-      const done = await api("POST", shareApi("/complete"), undefined, owner());
-      done.owner_key = share.owner_key;
-      showDone(app, done, reverse);
-      return;
-    } catch (e) {
-      toast(e.message, "bad");
-    }
-    finishing = false; btn.textContent = goLabel; drawFiles();
-  };
+}
+function uploadRows(U) {
+  return U.files.map((f, n) => {
+    if (f.status === "removed") return "";
+    const k = kind({ name: f.file.name, mime: f.file.type });
+    const state = f.status === "done" ? `<span class="ok-text">✓</span> ` : f.status === "queued" ? "Waiting · " : f.status === "uploading" ? `${f.pct}% · ` : "";
+    return `<div class="file"><div class="ext ${k.cls}">${h(k.tag)}</div>
+      <div class="name">${h(f.file.name)}<div class="progress ${f.status === "done" ? "ok" : ""}"><div style="width:${f.status === "done" ? 100 : f.pct}%"></div></div>
+        ${f.status === "failed" ? `<div class="field-error">${h(f.error)} <button type="button" class="btn ghost small" data-retry="${n}">Retry</button></div>` : ""}</div>
+      <div class="meta">${state}${size(f.file.size)}</div>
+      <button type="button" class="btn ghost small" data-rm="${n}" aria-label="Remove ${h(f.file.name)}">✕</button></div>`;
+  }).join("");
+}
+function bindUploadRows(root, U) {
+  $$("[data-rm]", root).forEach((b) => (b.onclick = () => U.remove(U.files[Number(b.dataset.rm)])));
+  $$("[data-retry]", root).forEach((b) => (b.onclick = () => U.retry(U.files[Number(b.dataset.retry)])));
+}
+function uploadStatus(U) {
+  const st = U.stats();
+  if (!st.count) return { text: "", left: "", pct: 0 };
+  if (!U.share && U.startError && !U.running) return { text: "Upload paused: " + U.startError.message, left: "", pct: 0, bad: true };
+  if (st.failed) return { text: `${st.failed} failed`, left: "", pct: Math.round((st.sent / (st.bytes || 1)) * 100), bad: true };
+  if (st.done < st.count) return { text: `Uploading ${Math.min(st.done + 1, st.count)} of ${st.count}`, left: `${size(st.bytes - st.sent)} left`, pct: Math.round((st.sent / (st.bytes || 1)) * 100) };
+  return { text: st.count === 1 ? "File uploaded" : "All files uploaded", left: "", pct: 100 };
 }
 
-function showDone(app, share, reverse) {
-  const visible = !reverse || reverse.info.public_access;
+function uploadPage(app) {
+  const i = S.info;
+  app.innerHTML = `
+    <div class="up-grid">
+      <div class="card up-main" id="card">
+        <h1>Share files</h1>
+        ${dropZone()}
+        <div class="files" id="files"></div>
+        <label for="o-name">Title</label><input id="o-name" maxlength="200" placeholder="Optional: we use the file names">
+        <div class="chips" role="group" aria-label="Options">
+          <label class="chip on">⏱ Expires: <select id="o-exp" aria-label="Expires">${expirationOptions(i["shares.default_expiration"])}</select>▾</label>
+          <button type="button" class="chip" data-opt="pw" aria-pressed="false">🔒 Password</button>
+          <button type="button" class="chip" data-opt="views" aria-pressed="false">👁 Limit views</button>
+          ${i["email.recipients_enabled"] ? `<button type="button" class="chip" data-opt="rcpt" aria-pressed="false">✉ Email it</button>` : ""}
+          <button type="button" class="chip" data-opt="id" aria-pressed="false">🔗 Custom link</button>
+        </div>
+        <div class="opt" data-for="pw" hidden><label for="o-pw">Password</label><input id="o-pw" type="password" autocomplete="new-password" placeholder="Recipients need this to open the share"></div>
+        <div class="opt" data-for="views" hidden><label for="o-views">Stop working after</label>
+          <div class="row nowrap"><input id="o-views" type="number" min="1" value="3" style="max-width:110px"><span class="muted">views</span></div></div>
+        <div class="opt" data-for="rcpt" hidden><label for="o-rcpt">Email the link to <span class="hint">(comma separated)</span></label><input id="o-rcpt" type="text" placeholder="ana@example.com, bo@example.com"></div>
+        <div class="opt" data-for="id" hidden><label for="o-id">Custom link <span class="hint">(choose it before adding files)</span></label>
+          <div class="prefix-input"><span>${h(baseUrl().replace(/^https?:\/\//, ""))}/s/</span><input id="o-id" placeholder="q3-report"></div></div>
+        <label for="o-desc">Message <span class="hint">(optional)</span></label><textarea id="o-desc" placeholder="Shown to recipients above the files"></textarea>
+      </div>
+      <aside class="card up-side" id="side" aria-live="polite"></aside>
+    </div>`;
+  const card = $("#card");
+  let goLabel = "Create share";
+  const optOn = (k) => { const b = $(`[data-opt="${k}"]`); return !!b && b.classList.contains("on"); };
+  const optVal = (k, id) => (optOn(k) ? $(id).value.trim() : "");
+  const U = uploader({ customId: () => optVal("id", "#o-id"), alive: () => card.isConnected, changed: () => draw() });
+
+  const drawSide = () => {
+    const st = U.stats(), status = uploadStatus(U);
+    const exp = $("#o-exp").value, pw = optVal("pw", "#o-pw"), views = Number(optVal("views", "#o-views")) || 0, rcpt = optVal("rcpt", "#o-rcpt");
+    const link = U.share && U.share.url;
+    $("#side").innerHTML = `
+      <div class="eyebrow">Your link</div>
+      ${link ? `<div class="linkline"><span class="mono">${h(link.replace(/^https?:\/\//, ""))}</span>
+                 <button class="btn ghost small" data-copy="${h(link)}" data-copy-msg="Link copied. It works once you create the share.">Copy</button></div>
+               <div class="muted small">Works for recipients once you create the share</div>`
+             : `<div class="linkline muted">Appears when you add files</div>`}
+      ${st.count ? `<div class="spread status-line"><b class="${status.bad ? "bad-text" : ""}">${h(status.text)}</b><span class="muted small">${h(status.left)}</span></div>
+        <div class="progress"><div style="width:${status.pct}%"></div></div>` : ""}
+      <ul class="facts">
+        <li>${pw ? "🔒 Password protected" : "Anyone with the link"}</li>
+        <li>${exp === "never" ? "Never expires" : "Expires " + fmtDate(expiryTs(exp))}</li>
+        <li>${views ? `Stops after ${plural(views, "view")}` : "Unlimited views"}</li>
+        ${rcpt ? `<li>✉ Emailed to ${h(rcpt)}</li>` : ""}
+      </ul>
+      <button class="btn big block" id="go" ${!st.count || st.bytes > i["shares.max_size"] || U.finishing ? "disabled" : ""}>${h(goLabel)}</button>
+      <div class="muted small center hint-line">${st.bytes > i["shares.max_size"] ? `<span class="bad-text">Over the ${size(i["shares.max_size"])} limit</span>`
+        : st.count && st.done < st.count ? "Click any time; we finish uploading first" : `Up to ${size(i["shares.max_size"])} per share`}</div>`;
+    bindCopy($("#side"));
+    $("#go").onclick = finish;
+  };
+  const draw = () => {
+    if (!card.isConnected) return;
+    $("#files").innerHTML = uploadRows(U);
+    bindUploadRows($("#files"), U);
+    $("#o-name").placeholder = fallbackTitle(U.live().map((f) => f.file.name)) || "Optional: we use the file names";
+    // The link id is fixed when the draft is created, so a custom link locks while files exist.
+    const idIn = $("#o-id");
+    if (U.share && !idIn.readOnly) { idIn.dataset.typed = idIn.value; idIn.value = U.share.id; idIn.readOnly = true; }
+    if (!U.share && idIn.readOnly) { idIn.value = idIn.dataset.typed || ""; idIn.readOnly = false; }
+    drawSide();
+  };
+  $$("[data-opt]").forEach((b) => (b.onclick = () => {
+    const on = !b.classList.contains("on");
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+    const box = $(`.opt[data-for="${b.dataset.opt}"]`);
+    box.hidden = !on;
+    if (on) $("input", box).focus();
+    drawSide();
+  }));
+  card.addEventListener("input", drawSide);
+  card.addEventListener("change", drawSide);
+  $("#o-id").onchange = () => { if (!U.share && U.files.some((f) => f.status === "queued")) U.start(); };
+  bindDrop(card, "", U.add);
+
+  const finish = async () => {
+    goLabel = "Finishing upload…";
+    drawSide();
+    const patch = { name: $("#o-name").value.trim(), description: $("#o-desc").value.trim(), expiration: $("#o-exp").value };
+    const pw = optVal("pw", "#o-pw"), views = Number(optVal("views", "#o-views")), rcpt = optVal("rcpt", "#o-rcpt");
+    if (optOn("pw") && !pw) { toast("Enter a password, or turn the password option off", "bad"); goLabel = "Create share"; return drawSide(); }
+    if (pw) patch.password = pw;
+    if (views) patch.max_views = views;
+    if (rcpt) patch.recipients = rcpt.split(",").map((s) => s.trim()).filter(Boolean);
+    try {
+      const done = await U.finish(patch);
+      showDone(app, done, { password: pw, emailed: patch.recipients || [] });
+    } catch (e) {
+      toast(e.message, "bad");
+      goLabel = "Create share";
+      drawSide();
+    }
+  };
+  draw();
+}
+
+function showDone(app, s, { password = "", emailed = [] } = {}) {
   app.innerHTML = `
     <div class="card narrow center">
       <div class="success-ico">✓</div>
-      <h1>${reverse ? "Files sent" : "Your share is ready"}</h1>
-      <p class="muted">${share.file_count} file${share.file_count > 1 ? "s" : ""}, ${size(share.size)} · expires ${when(share.expires_at)}</p>
-      ${visible ? `<div class="linkbox"><input readonly value="${h(share.url)}" id="lnk" aria-label="Share link"><button class="btn" data-copy="${h(share.url)}" data-copy-msg="Link copied">Copy</button></div>
-      <div class="row" style="justify-content:center"><a class="btn secondary" href="/s/${encodeURIComponent(share.id)}" data-link>Open share</a>
-      <a class="btn ghost" href="${reverse ? location.pathname : "/upload"}" data-link>${reverse ? "Send more" : "Share more files"}</a></div>`
-      : `<p>The recipient has been notified. Thank you!</p>`}
+      <h1>Your share is ready</h1>
+      <p class="muted">${h(shareTitle(s))}<br>${plural(s.file_count, "file")}, ${size(s.size)} · ${s.expires_at ? `expires ${h(fmtDate(s.expires_at))} (${when(s.expires_at)})` : "never expires"}</p>
+      <div class="linkbox"><input readonly value="${h(s.url)}" id="lnk" aria-label="Share link"><button class="btn" data-copy="${h(s.url)}" data-copy-msg="Link copied">Copy link</button></div>
+      ${password ? `<div class="notice">🔒 Recipients need the password too.
+        <button class="btn secondary small" data-copy="${h(`${s.url}\nPassword: ${password}`)}" data-copy-msg="Link and password copied">Copy link + password</button></div>` : ""}
+      ${s.max_views ? `<p class="muted small">Stops working after ${plural(s.max_views, "view")}.</p>` : ""}
+      ${emailed.length ? `<p class="muted small">✉ Link emailed to ${h(emailed.join(", "))}</p>` : ""}
+      <div class="row center-row"><a class="btn secondary" href="/s/${encodeURIComponent(s.id)}" data-link>Open share</a>
+        <a class="btn ghost" href="/upload" data-link>Share more files</a></div>
     </div>`;
   bindCopy(app);
+  $("#lnk").select();
 }
+
+// ------------------------------------------------------------------ upload links (visitor side)
 
 async function reverseUploadPage(app, token) {
+  let info;
   try {
-    const info = await api("GET", `/api/v1/reverse-shares/${encodeURIComponent(token)}`);
-    uploadPage(app, { token, info });
+    info = await api("GET", `/api/v1/reverse-shares/${encodeURIComponent(token)}`);
   } catch (e) {
-    app.innerHTML = `<div class="card narrow center"><h1>Link not available</h1><p class="muted">${h(e.message)}</p></div>`;
+    return gone(app, "This upload link isn't available",
+      e.status === 404 ? "It may have expired, been used up, or been deleted. Ask the person who sent it for a new one." : e.message);
   }
+  const who = info.owner || "The owner";
+  app.innerHTML = `
+    <div class="card narrow wide-ish" id="card">
+      <div class="who"><div class="avatar">${initial(who)}</div>
+        <div><div class="muted small">${h(who)} asked you for</div><h1>${h(info.name || "Files")}</h1></div></div>
+      <p class="muted small">Up to ${size(info.max_share_size)} · link works until ${h(fmtDate(info.expires_at))}</p>
+      ${dropZone()}
+      <div class="files" id="files"></div>
+      ${info.simplified ? "" : `
+        <label for="r-from">Your name or email</label><input id="r-from" autocomplete="email" maxlength="200" placeholder="So ${h(who)} knows who sent this">
+        <label for="r-note">Note for ${h(who)} <span class="hint">(optional)</span></label><textarea id="r-note" maxlength="4000"></textarea>`}
+      <div class="spread status-line" id="up-status" style="margin-bottom:12px"></div>
+      <button class="btn big block" id="go" disabled>Send to ${h(who)}</button>
+      <div class="muted small center hint-line">Only ${h(who)} gets what you send</div>
+    </div>`;
+  const card = $("#card");
+  let goLabel = `Send to ${who}`;
+  const U = uploader({ reverseToken: token, alive: () => card.isConnected, changed: () => draw() });
+  const draw = () => {
+    if (!card.isConnected) return;
+    $("#files").innerHTML = uploadRows(U);
+    bindUploadRows($("#files"), U);
+    const st = U.stats(), status = uploadStatus(U);
+    $("#up-status").innerHTML = st.count ? `<b class="${status.bad ? "bad-text" : ""}">${h(status.text)}</b><span class="muted small">${h(status.left)}</span>` : "";
+    const go = $("#go");
+    go.textContent = goLabel;
+    go.disabled = !st.count || st.bytes > info.max_share_size || U.finishing;
+  };
+  bindDrop(card, "", U.add);
+  $("#go").onclick = async () => {
+    goLabel = "Sending…";
+    U.finishing = true; // keeps the button disabled during the redraws below
+    draw();
+    const patch = {};
+    const from = $("#r-from"), note = $("#r-note");
+    if (from && from.value.trim()) patch.sender = from.value.trim();
+    if (note && note.value.trim()) patch.description = note.value.trim();
+    try {
+      const done = await U.finish(patch);
+      showSent(app, info, who, done);
+    } catch (e) {
+      toast(e.message, "bad");
+      goLabel = `Send to ${who}`;
+      draw();
+    }
+  };
+  draw();
 }
 
-// ------------------------------------------------------------------ share page
+function showSent(app, info, who, s) {
+  const more = info.remaining_uses > 1;
+  app.innerHTML = `
+    <div class="card narrow center">
+      <div class="success-ico">✓</div>
+      <h1>Sent to ${h(who)}</h1>
+      <p class="muted">${plural(s.file_count, "file")} · ${size(s.size)}<br>${h(fallbackTitle(s.files.map((f) => f.name)))}</p>
+      <p>${info.notify ? `${h(who)} has been notified.` : `${h(who)} can see them now.`}<br><span class="muted">You can close this page.</span></p>
+      ${more ? `<a class="btn ghost" href="${h(location.pathname)}" data-link>Send more files</a>` : ""}
+    </div>`;
+}
+
+// ------------------------------------------------------------------ share page (recipients)
 
 async function sharePage(app, id) {
   const tokKey = "share_tok_" + id;
@@ -491,6 +772,14 @@ async function sharePage(app, id) {
   const enc = encodeURIComponent(id);
   try {
     const share = await api("GET", `/api/v1/shares/${enc}`, undefined, { headers: tok ? { "X-Share-Token": tok } : {}, keepToken: true });
+    // The owner sees a protected share without a token, but plain download links need one (free for owners).
+    if ((share.has_password || share.max_views) && !tok) {
+      try {
+        const r = await api("POST", `/api/v1/shares/${enc}/token`, {}, { keepToken: true });
+        sessionStorage.setItem(tokKey, r.token);
+        return drawShare(app, share, r.token);
+      } catch {}
+    }
     drawShare(app, share, tok);
   } catch (e) {
     if (e.code === "share_token_required") {
@@ -499,127 +788,376 @@ async function sharePage(app, id) {
         const r = await api("POST", `/api/v1/shares/${enc}/token`, {});
         sessionStorage.setItem(tokKey, r.token);
         return sharePage(app, id);
-      } catch (e2) { return shareGone(app, e2.message); }
+      } catch (e2) { return shareGone(app, e2); }
     }
-    shareGone(app, e.message);
+    shareGone(app, e);
   }
 }
-function shareGone(app, msg) {
-  app.innerHTML = `<div class="card narrow center"><h1>Share unavailable</h1><p class="muted">${h(msg)}</p><a class="btn secondary" href="/" data-link>Home</a></div>`;
+function gone(app, title, text) {
+  app.innerHTML = `<div class="card narrow center"><div class="gone-ico" aria-hidden="true">⌀</div><h1>${h(title)}</h1><p class="muted">${h(text)}</p>
+    ${S.me ? `<a class="btn secondary" href="/shares" data-link>Go to your shares</a>` : ""}</div>`;
+}
+/** Explains why a share can't be opened, by the server's error code. */
+function shareGone(app, e) {
+  const [title, text] = {
+    share_expired: ["This share has expired", "Links stop working on the date the sender chose. Ask them to share the files again."],
+    share_removed: ["This share was removed", e.message],
+    share_max_views_exceeded: ["This share reached its view limit", "It could only be opened a set number of times. Ask the sender for a new link."],
+  }[e.code] || ["We couldn't find this share", "The link may be mistyped, or the sender deleted the share. Check the link, or ask the sender for a new one."];
+  gone(app, title, text);
 }
 function passwordPrompt(app, id) {
-  app.innerHTML = `<div class="card narrow"><h1>Password needed</h1><p class="muted">This share is protected.</p>
-    <form id="pf"><label for="pw">Password</label><input type="password" id="pw" autofocus required>
-    <div style="margin-top:18px"><button class="btn" style="width:100%">Open share</button></div></form></div>`;
+  app.innerHTML = `<div class="card narrow"><div class="lock-ico" aria-hidden="true">🔒</div><h1>This share is protected</h1>
+    <p class="muted">Enter the password the sender gave you.</p>
+    <form id="pf" novalidate><label for="pw">Password</label>
+      <div class="pw-wrap"><input type="password" id="pw" autocomplete="off" aria-describedby="pw-err">
+        <button type="button" class="btn ghost small" id="pw-show" aria-label="Show password">Show</button></div>
+      <div class="field-error" id="pw-err" role="alert" hidden></div>
+      <div style="margin-top:18px"><button class="btn block">Open share</button></div></form></div>`;
+  const pw = $("#pw"), err = $("#pw-err");
+  pw.focus();
+  $("#pw-show").onclick = (e) => {
+    const show = pw.type === "password";
+    pw.type = show ? "text" : "password";
+    e.target.textContent = show ? "Hide" : "Show";
+    e.target.setAttribute("aria-label", show ? "Hide password" : "Show password");
+  };
+  pw.oninput = () => { err.hidden = true; pw.removeAttribute("aria-invalid"); };
   $("#pf").onsubmit = async (e) => {
     e.preventDefault();
+    const fail = (msg) => { err.textContent = msg; err.hidden = false; pw.setAttribute("aria-invalid", "true"); pw.focus(); pw.select(); };
+    if (!pw.value) return fail("Enter the password.");
     try {
-      const r = await api("POST", `/api/v1/shares/${encodeURIComponent(id)}/token`, { password: $("#pw").value });
+      const r = await api("POST", `/api/v1/shares/${encodeURIComponent(id)}/token`, { password: pw.value });
       sessionStorage.setItem("share_tok_" + id, r.token);
       sharePage(app, id);
-    } catch (err) { toast(err.message, "bad"); }
+    } catch (e2) {
+      if (e2.code === "wrong_password") return fail("That password isn't right. Check it with the sender.");
+      if (e2.code === "share_password_required") return fail("Enter the password.");
+      shareGone(app, e2);
+    }
   };
 }
+
 function drawShare(app, s, tok) {
   const q = tok ? `token=${encodeURIComponent(tok)}` : "";
   const withTok = (url, extra = "") => { const p = [extra, q].filter(Boolean).join("&"); return p ? url + (url.includes("?") ? "&" : "?") + p : url; };
+  const n = s.file_count;
+  const mine = S.me && s.creator === S.me.username;
+  const headline = mine ? `You shared ${plural(n, "file")}`
+    : s.sender ? `${s.sender} sent you ${plural(n, "file")}`
+    : s.creator ? `${s.creator} shared ${plural(n, "file")} with you` : `${plural(n, "file")} shared with you`;
+  const from = s.sender || s.creator || "";
+  const primary = n === 1 ? `<a class="btn big" href="${h(withTok(s.files[0].download_url))}">↓ Download · ${size(s.size)}</a>`
+    : s.zip_url ? `<a class="btn big" href="${h(withTok(s.zip_url))}">↓ Download all · ${size(s.size)}</a>`
+    : `<button class="btn big" disabled title="The zip of all files is still being prepared">Preparing download…</button>`;
+  const pills = [
+    s.expires_at ? `⏱ Expires ${when(s.expires_at)}` : "Never expires",
+    `${plural(n, "file")} · ${size(s.size)}`,
+    s.has_password ? "🔒 Protected" : "",
+    s.max_views ? `${plural(Math.max(0, s.max_views - s.views), "view")} left` : "",
+  ].filter(Boolean).map((t) => `<span class="pill">${h(t)}</span>`).join("");
   app.innerHTML = `
-    <div class="card">
-      <div class="spread">
-        <div><h1>${h(s.name || s.id)}</h1>
-          <div class="muted small">${s.file_count} file${s.file_count === 1 ? "" : "s"} · ${size(s.size)} · expires ${when(s.expires_at)}${s.creator ? " · from " + h(s.creator) : ""}</div></div>
-        <div class="row">${s.zip_url ? `<a class="btn" href="${h(withTok(s.zip_url))}">Download all</a>` : s.file_count > 1 ? `<span class="badge">zip being prepared</span>` : ""}
-          <button class="btn secondary" data-copy="${h(s.url)}" data-copy-msg="Link copied">Copy link</button></div>
-      </div>
-      ${s.description ? `<p style="white-space:pre-wrap;margin-top:16px">${h(s.description)}</p>` : ""}
-      <div class="files" style="margin-top:20px">
-        ${s.files.map((f) => `
-          <div class="file"><div class="ext">${h(ext(f.name))}</div>
-            <div class="name">${h(f.name)}<div class="muted small">${h(f.mime)}</div></div>
-            <div class="meta">${size(f.size)}</div>
-            <div class="row actions"><a class="btn secondary small" href="${h(withTok(f.view_url))}" target="_blank" rel="noopener" title="Open in a new tab">Open ↗</a>
-            <a class="btn small" href="${h(withTok(f.download_url))}">Download</a></div></div>`).join("")}
-      </div>
-    </div>`;
+    <div class="share-head">
+      <div class="who">${from ? `<div class="avatar">${initial(from)}</div>` : ""}
+        <div><div class="headline">${h(headline)}</div><div class="muted small">Sent ${when(s.created_at)}</div></div></div>
+      <div class="row">${primary}<button class="btn ghost" data-copy="${h(s.url)}" data-copy-msg="Link copied">Copy link</button></div>
+    </div>
+    <h1 class="share-title">${h(shareTitle(s))}</h1>
+    <div class="pills">${pills}</div>
+    ${s.description ? `<blockquote class="quote">${h(s.description)}</blockquote>` : ""}
+    <div class="fgrid">
+      ${s.files.map((f, i) => {
+        const k = kind(f);
+        const thumb = k.preview === "image" ? `<img loading="lazy" alt="" src="${h(withTok(f.view_url))}">`
+          : k.preview === "text" ? `<pre class="thumb-text" data-text="${i}"></pre>`
+          : `<span class="thumb-tag ${k.cls}">${h(k.tag)}</span>`;
+        return `<div class="fcard">
+          <${k.preview ? `button type="button" data-preview="${i}" aria-label="Preview ${h(f.name)}"` : "div"} class="thumb">${thumb}</${k.preview ? "button" : "div"}>
+          <div class="fname" title="${h(f.name)}">${h(f.name)}</div>
+          <div class="muted small">${h(k.label)} · ${size(f.size)}</div>
+          <div class="row nowrap fbtns">
+            ${k.preview ? `<button class="btn secondary small" data-preview="${i}">Preview</button>` : ""}
+            <a class="btn outline small" href="${h(withTok(f.download_url))}">↓ Download</a></div></div>`;
+      }).join("")}
+    </div>
+    ${s.expires_at ? `<p class="muted small center" style="margin-top:28px">These files are deleted automatically on ${h(fmtDate(s.expires_at))}.</p>` : ""}`;
   bindCopy(app);
+  // First lines of text files, as their thumbnail.
+  $$("[data-text]", app).forEach(async (el) => {
+    const f = s.files[Number(el.dataset.text)];
+    try {
+      const r = await api("GET", withTok(f.text_url, "offset=0&limit=600"), undefined, { keepToken: true });
+      if (r.encoding === "utf8") el.textContent = r.content;
+    } catch {}
+  });
+  $$("[data-preview]", app).forEach((b) => (b.onclick = () => previewFile(s.files[Number(b.dataset.preview)], withTok)));
 }
 
-// ------------------------------------------------------------------ share lists (mine and admin)
-
-function shareRow(s, { admin = false } = {}) {
-  const views = s.max_views ? `${s.views} / ${s.max_views} views` : `${s.views} view${s.views === 1 ? "" : "s"}`;
-  const badges = [
-    s.has_password ? `<span class="badge">password</span>` : "",
-    s.max_views ? `<span class="badge">view limit</span>` : "",
-    s.completed === false ? `<span class="badge">unfinished</span>` : "",
-    s.removed_reason ? `<span class="badge bad">removed</span>` : "",
-    s.expires_at && s.expires_at * 1000 < Date.now() ? `<span class="badge">expired</span>` : "",
-    s.metadata && Object.keys(s.metadata).length ? `<span class="badge accent">metadata</span>` : "",
-  ].join(" ");
-  const first = s.files && s.files[0] ? s.files[0].name : "";
-  const by = admin ? ` · by ${h(s.creator || "anonymous")}` : "";
-  return `<div class="file item" data-id="${h(s.id)}">
-    <div class="ext">${h(ext(first))}</div>
-    <div class="name"><a href="/s/${encodeURIComponent(s.id)}" data-link>${h(s.name || s.id)}</a> ${badges}
-      <div class="muted small">${s.file_count} file${s.file_count === 1 ? "" : "s"} · ${size(s.size)} · ${views} · expires ${when(s.expires_at)}${by}</div>
-      <div class="muted small mono">${h(s.url)}</div></div>
-    <div class="row actions">
-      <button class="btn secondary small" data-copy="${h(s.url)}" data-copy-msg="Link copied">Copy link</button>
-      ${admin ? `<a class="btn secondary small" href="/s/${encodeURIComponent(s.id)}" data-link>Open</a>` : `<button class="btn secondary small" data-edit="${h(s.id)}">Edit</button>`}
-      <button class="btn danger small" data-del="${h(s.id)}">Delete</button>
-    </div></div>`;
+function previewFile(f, withTok) {
+  const k = kind(f), view = h(withTok(f.view_url));
+  const body = k.preview === "image" ? `<img class="pv-media" src="${view}" alt="${h(f.name)}">`
+    : k.preview === "pdf" ? `<iframe class="pv-frame" src="${view}" title="${h(f.name)}"></iframe>`
+    : k.preview === "video" ? `<video class="pv-media" src="${view}" controls autoplay></video>`
+    : k.preview === "audio" ? `<audio src="${view}" controls autoplay style="width:100%"></audio>`
+    : `<pre class="pv-text" id="pv-text">Loading…</pre>`;
+  modal(f.name, `${body}<div class="row end" style="margin-top:14px"><a class="btn ghost" href="${view}" target="_blank" rel="noopener">Open in new tab ↗</a>
+    <a class="btn" href="${h(withTok(f.download_url))}">↓ Download · ${size(f.size)}</a></div>`, async (b) => {
+    const pre = $("#pv-text", b);
+    if (!pre) return;
+    try {
+      const r = await api("GET", withTok(f.text_url, "offset=0&limit=200000"), undefined, { keepToken: true });
+      pre.textContent = r.encoding === "utf8" ? r.content + (r.truncated ? "\n\n… (download for the rest)" : "") : "This file isn't text. Download it to open it.";
+    } catch (e) { pre.textContent = e.message; }
+  }, { wide: true });
 }
 
-function filterBox(placeholder) {
-  return `<input class="search" id="q" placeholder="${h(placeholder)}" aria-label="Search">`;
+// ------------------------------------------------------------------ Shares hub
+
+const HUB_TABS = [["sent", "/shares", "Sent"], ["received", "/shares/received", "Received"], ["links", "/shares/links", "Upload links"]];
+
+async function sharesHub(app, tab) {
+  app.innerHTML = `<div class="card"><div class="spread"><h1>Shares</h1><div id="hub-action"></div></div>
+    <div class="utabs" role="tablist">${HUB_TABS.map(([t, href, label]) =>
+      `<a href="${href}" data-link role="tab" aria-selected="${t === tab}" class="${t === tab ? "on" : ""}" id="tab-${t}">${label}</a>`).join("")}</div>
+    <div id="hub"><div class="muted">Loading…</div></div></div>`;
+  const [{ shares }, { reverse_shares }] = await Promise.all([api("GET", "/api/v1/shares"), api("GET", "/api/v1/reverse-shares")]);
+  const received = reverse_shares.flatMap((r) => r.shares.map((s) => Object.assign(s, { via: r }))).sort((a, b) => b.created_at - a.created_at);
+  const seen = Number(localStorage.getItem("seen_received:" + S.me.id)) || 0;
+  const fresh = received.filter((s) => s.created_at > seen).length;
+  const count = (t, n, dot) => { const el = $("#tab-" + t); if (el) el.insertAdjacentHTML("beforeend", ` <span class="count">${n}</span>${dot ? '<span class="dot"></span>' : ""}`); };
+  count("sent", shares.length);
+  count("received", received.length, fresh && tab !== "received");
+  count("links", reverse_shares.length);
+  const reload = () => sharesHub(app, tab);
+  if (tab === "sent") return sentTab(shares, reload);
+  if (tab === "received") {
+    receivedTab(received, seen, reload);
+    markReceivedSeen();
+    return nav();
+  }
+  linksTab(reverse_shares, reload);
 }
-function bindFilter(list) {
-  $("#q").oninput = () => {
+
+function fileIcon(s) {
+  if (s.file_count > 1) return `<span class="ext multi" title="${plural(s.file_count, "file")}"><b>${s.file_count}</b>files</span>`;
+  const k = kind(s.files[0] || { name: "" });
+  return `<span class="ext ${k.cls}">${h(k.tag)}</span>`;
+}
+function typeList(s) {
+  return [...new Set(s.files.map((f) => kind(f).tag.toUpperCase()))].slice(0, 4).join(", ");
+}
+
+function sentTab(shares, reload) {
+  $("#hub-action").innerHTML = `<a class="btn" href="/upload" data-link>+ New share</a>`;
+  if (!shares.length) {
+    $("#hub").innerHTML = `<div class="empty"><b>Nothing shared yet</b><p>Upload files to get a link you can send to anyone.</p><a class="btn" href="/upload" data-link>Share files</a></div>`;
+    return;
+  }
+  const agents = shares.some((s) => s.created_via);
+  $("#hub").innerHTML = `
+    <div class="toolbar">
+      <input class="search" id="q" placeholder="Search title, file or link" aria-label="Search shares">
+      <div class="chips" role="group" aria-label="Filter">
+        <button type="button" class="chip on" data-f="all" aria-pressed="true">All</button>
+        <button type="button" class="chip" data-f="protected" aria-pressed="false">🔒 Protected</button>
+        ${agents ? `<button type="button" class="chip" data-f="agents" aria-pressed="false">From agents</button>` : ""}
+      </div>
+      <select id="sort" aria-label="Sort"><option value="new">Newest</option><option value="exp">Expiring soon</option><option value="big">Largest</option></select>
+    </div>
+    <div class="table" role="table" aria-label="Shares you sent">
+      <div class="trow thead" role="row"><span></span><span role="columnheader">Title</span><span role="columnheader">Status</span>
+        <span role="columnheader" class="num">Views</span><span role="columnheader" class="num">Size</span><span></span></div>
+      <div id="rows"></div>
+    </div>`;
+  let filter = "all";
+  const draw = () => {
     const q = $("#q").value.toLowerCase();
-    $$(".item", list).forEach((el) => { el.style.display = el.textContent.toLowerCase().includes(q) ? "" : "none"; });
+    const sort = $("#sort").value;
+    const list = shares
+      .filter((s) => filter === "all" || (filter === "protected" ? s.has_password || s.max_views : !!s.created_via))
+      .filter((s) => !q || [shareTitle(s), s.id, s.url, ...s.files.map((f) => f.name)].join(" ").toLowerCase().includes(q))
+      .sort((a, b) => sort === "big" ? b.size - a.size
+        : sort === "exp" ? (a.expires_at || Infinity) - (b.expires_at || Infinity) : b.created_at - a.created_at);
+    $("#rows").innerHTML = list.length ? list.map((s) => {
+      const sub = s.created_via
+        ? `by ${h(s.created_via)}${s.metadata && s.metadata.task ? " · task " + h(s.metadata.task) : ""}`
+        : s.file_count > 1 ? `${plural(s.file_count, "file")} · ${h(typeList(s))}` : h(kind(s.files[0]).label);
+      const pills = [
+        s.has_password ? `<span class="pill" title="Password protected">🔒</span>` : "",
+        s.created_via ? `<span class="pill accent">agent</span>` : "",
+        s.max_views ? `<span class="pill">${s.views}/${s.max_views} views</span>` : "",
+        `<span class="pill">${s.expires_at ? "Expires " + inShort(s.expires_at) : "No expiry"}</span>`,
+      ].join("");
+      return `<div class="trow" role="row" data-id="${h(s.id)}">
+        <span>${fileIcon(s)}</span>
+        <span class="tcell-title"><a href="/s/${encodeURIComponent(s.id)}" data-link>${h(shareTitle(s))}</a><span class="muted small">${sub}</span></span>
+        <span class="pills">${pills}</span>
+        <span class="num">${s.views}</span><span class="num">${size(s.size)}</span>
+        <span class="row nowrap end">
+          <button class="btn ghost small icon" data-copy="${h(s.url)}" data-copy-msg="Link copied" aria-label="Copy link" title="Copy link">⧉</button>
+          <button class="btn ghost small icon" data-menu="${h(s.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More">⋯</button></span>
+      </div>`;
+    }).join("") : `<div class="empty">No shares match.</div>`;
+    bindCopy($("#rows"));
+    $$("[data-menu]", $("#rows")).forEach((b) => (b.onclick = () => shareMenu(b, shares.find((s) => s.id === b.dataset.menu), reload)));
   };
+  $("#q").oninput = draw;
+  $("#sort").onchange = draw;
+  $$("[data-f]").forEach((b) => (b.onclick = () => {
+    filter = b.dataset.f;
+    $$("[data-f]").forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", String(x === b)); });
+    draw();
+  }));
+  draw();
 }
 
-async function mySharesPage(app) {
-  app.innerHTML = `<div class="card"><div class="spread"><h1>My shares</h1><a class="btn" href="/upload" data-link>New share</a></div>
-    <p class="muted">Active shares you created. Edit their expiry, password, view limit or message any time.</p>
-    ${filterBox("Search by title, id or file")}<div id="list" class="files" style="margin-top:12px"><div class="muted">Loading…</div></div></div>`;
-  const { shares } = await api("GET", "/api/v1/shares");
-  const list = $("#list");
-  if (!shares.length) { list.innerHTML = `<div class="empty">No active shares yet. <a href="/upload" data-link>Upload something</a> to get a link.</div>`; return; }
-  list.innerHTML = shares.map((s) => shareRow(s)).join("");
-  bindCopy(list);
-  bindFilter(list);
-  const byId = Object.fromEntries(shares.map((s) => [s.id, s]));
-  $$("[data-edit]", list).forEach((b) => (b.onclick = () => editShare(byId[b.dataset.edit], () => mySharesPage(app))));
-  $$("[data-del]", list).forEach((b) => armed(b, async () => {
-    await api("DELETE", `/api/v1/shares/${encodeURIComponent(b.dataset.del)}`);
-    toast("Share deleted", "ok");
-    b.closest(".item").remove();
+function shareMenu(anchor, s, reload, { admin = false } = {}) {
+  popMenu(anchor, [
+    { label: "Open share page", run: () => go("/s/" + encodeURIComponent(s.id)) },
+    ...(admin ? [] : [
+      { label: "Edit details", run: () => editShare(s, reload) },
+      { label: "Add or remove files", run: () => editFiles(s, reload) },
+    ]),
+    { label: "Copy link", run: () => copy(s.url, "Link copied") },
+    "-",
+    { label: "Delete…", danger: true, run: () => deleteShare(s, reload) },
+  ]);
+}
+function deleteShare(s, reload) {
+  confirmAction({
+    title: "Delete this share?",
+    text: `<b>${h(shareTitle(s))}</b> and its ${plural(s.file_count, "file")} are deleted for good. Anyone with the link loses access.`,
+    run: async () => { await api("DELETE", `/api/v1/shares/${encodeURIComponent(s.id)}`); toast("Share deleted", "ok"); reload(); },
+  });
+}
+
+function receivedTab(received, seen, reload) {
+  $("#hub-action").innerHTML = `<a class="btn secondary" href="/shares/links" data-link>Ask for files</a>`;
+  if (!received.length) {
+    $("#hub").innerHTML = `<div class="empty"><b>Nothing received yet</b><p>Make an upload link and send it to someone: what they upload shows up here.</p>
+      <a class="btn" href="/shares/links" data-link>Make an upload link</a></div>`;
+    return;
+  }
+  $("#hub").innerHTML = `<div class="table" role="table" aria-label="Files sent to you"><div id="rows">${received.map((s) => {
+    const download = s.file_count === 1 ? s.files[0].download_url : s.zip_url;
+    return `<div class="trow received" role="row">
+      <span>${fileIcon(s)}</span>
+      <span class="tcell-title"><span><a href="/s/${encodeURIComponent(s.id)}" data-link>${h(shareTitle(s))}</a>${s.created_at > seen ? ' <span class="pill new">New</span>' : ""}</span>
+        <span class="muted small">from <b>${h(s.sender || "someone")}</b> · via “${h(s.via.name || "upload link")}” · ${when(s.created_at)} · ${size(s.size)}</span>
+        ${s.description ? `<span class="note">“${h(s.description)}”</span>` : ""}</span>
+      <span class="row nowrap end">
+        ${download ? `<a class="btn ghost small icon" href="${h(download)}" aria-label="Download" title="Download">↓</a>` : ""}
+        <button class="btn ghost small icon" data-menu="${h(s.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More">⋯</button></span>
+    </div>`;
+  }).join("")}</div></div>`;
+  $$("[data-menu]", $("#hub")).forEach((b) => (b.onclick = () => {
+    const s = received.find((x) => x.id === b.dataset.menu);
+    popMenu(b, [
+      { label: "Open", run: () => go("/s/" + encodeURIComponent(s.id)) },
+      "-",
+      { label: "Delete…", danger: true, run: () => deleteShare(s, reload) },
+    ]);
   }));
 }
 
-function editShare(s, done) {
-  modal("Edit share", `
-    <form id="ef">
-      <label for="e-name">Title</label><input id="e-name" name="name" value="${h(s.name)}" maxlength="200">
-      <label for="e-desc">Message</label><textarea id="e-desc" name="description">${h(s.description)}</textarea>
+function linksTab(links, reload) {
+  $("#hub-action").innerHTML = `<button class="btn" id="newlink">+ New upload link</button>`;
+  $("#newlink").onclick = () => newLinkDialog(reload);
+  if (!links.length) {
+    $("#hub").innerHTML = `<div class="empty"><b>No upload links yet</b><p>An upload link lets anyone send files to you, without an account.</p>
+      <button class="btn" id="newlink2">Make an upload link</button></div>`;
+    $("#newlink2").onclick = () => newLinkDialog(reload);
+    return;
+  }
+  $("#hub").innerHTML = `<div class="table" role="table" aria-label="Your upload links"><div id="rows">${links.map((r) => `
+    <div class="trow links" role="row">
+      <span><span class="ext">⇣</span></span>
+      <span class="tcell-title"><b>${h(r.name || "Upload link")}</b>
+        <span class="muted small">${plural(r.remaining_uses, "use")} left · expires ${when(r.expires_at)} · up to ${size(r.max_share_size)}${r.notify ? " · emails you" : ""}</span></span>
+      <span class="pills">${r.shares.length ? `<a class="pill accent" href="/shares/received" data-link>${r.shares.length} received</a>` : `<span class="pill">Nothing yet</span>`}</span>
+      <span class="row nowrap end">
+        <button class="btn secondary small" data-copy="${h(r.link)}" data-copy-msg="Upload link copied">Copy link</button>
+        <button class="btn ghost small icon" data-menu="${h(r.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More">⋯</button></span>
+    </div>`).join("")}</div></div>`;
+  bindCopy($("#hub"));
+  $$("[data-menu]", $("#hub")).forEach((b) => (b.onclick = () => {
+    const r = links.find((x) => x.id === b.dataset.menu);
+    popMenu(b, [
+      { label: "Open upload page", run: () => window.open(r.link, "_blank", "noopener") },
+      { label: "Copy link", run: () => copy(r.link, "Upload link copied") },
+      "-",
+      { label: "Delete…", danger: true, run: () => confirmAction({
+        title: "Delete this upload link?",
+        text: `<b>${h(r.name || "Upload link")}</b> stops working${r.shares.length ? `, and the ${plural(r.shares.length, "share")} received through it ${r.shares.length === 1 ? "is" : "are"} deleted too` : ""}.`,
+        run: async () => { await api("DELETE", `/api/v1/reverse-shares/${encodeURIComponent(r.id)}`); toast("Upload link deleted", "ok"); reload(); },
+      }) },
+    ]);
+  }));
+}
+
+function newLinkDialog(reload) {
+  modal("New upload link", `
+    <form id="nf">
+      <label for="l-name">What are you asking for?</label><input id="l-name" name="name" placeholder="e.g. Your signed contract" required>
       <div class="cols">
-        <div><label for="e-exp">Expires</label><select id="e-exp" name="expiration">${expirationOptions("", { keep: "Keep: " + (s.expires_at ? "expires " + when(s.expires_at) : "never") })}</select></div>
-        <div><label for="e-views">View limit <span class="hint">(blank = unlimited)</span></label><input id="e-views" name="max_views" type="number" min="1" value="${s.max_views || ""}"></div>
+        <div><label for="l-exp">Link works for</label><select id="l-exp" name="expiration">${expirationOptions("7d", { never: false })}</select></div>
+        <div><label for="l-uses">Number of uploads</label><input id="l-uses" name="max_uses" type="number" min="1" value="1"></div>
       </div>
-      <label for="e-pw">Password <span class="hint">${s.has_password ? "(blank keeps the current one)" : "(optional)"}</span></label>
-      <input id="e-pw" name="password" type="password" autocomplete="new-password">
-      ${s.has_password ? `<label class="check"><input type="checkbox" name="remove_pw"> Remove the password</label>` : ""}
-      <div class="row end" style="margin-top:18px"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn">Save</button></div>
+      <label for="l-size">Max size <span class="hint">(e.g. 200MB)</span></label><input id="l-size" name="max_share_size" placeholder="${size(S.info["shares.max_size"])}">
+      <label class="check"><input type="checkbox" name="simplified"> Simple page: just files, no name or note</label>
+      ${S.info.smtp_enabled ? `<label class="check"><input type="checkbox" name="notify" checked> Email me when someone uploads</label>` : ""}
+      <div class="row end" style="margin-top:16px"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn">Create link</button></div>
     </form>`, (body, close) => {
-    $("#ef", body).onsubmit = async (e) => {
+    $("#l-name", body).focus();
+    $("#nf", body).onsubmit = async (e) => {
       e.preventDefault();
       const f = Object.fromEntries(new FormData(e.target));
-      const patch = { name: f.name, description: f.description, max_views: Number(f.max_views) || 0 };
-      if (f.expiration) patch.expiration = f.expiration;
-      if (f.remove_pw) patch.password = "";
-      else if (f.password) patch.password = f.password;
+      try {
+        const r = await api("POST", "/api/v1/reverse-shares", {
+          name: f.name, expiration: f.expiration, max_uses: Number(f.max_uses) || 1,
+          max_share_size: f.max_share_size || undefined, simplified: !!f.simplified, notify: !!f.notify,
+        });
+        body.innerHTML = `<p>Send this link to the person who should upload. What they send shows up under <b>Received</b>.</p>
+          <div class="linkbox"><input readonly value="${h(r.link)}" aria-label="Upload link"><button class="btn" data-copy="${h(r.link)}" data-copy-msg="Upload link copied">Copy</button></div>
+          <div class="row end"><button class="btn ghost" data-close>Done</button></div>`;
+        bindCopy(body);
+        $("input", body).select();
+        reload();
+      } catch (err) { toast(err.message, "bad"); }
+    };
+  }, { onClose: null });
+}
+
+// ------------------------------------------------------------------ editing a share
+
+function editShare(s, done) {
+  const current = s.expires_at ? `${fmtDate(s.expires_at)} (${when(s.expires_at)})` : "Never";
+  modal("Edit share", `
+    <form id="ef">
+      <label for="e-name">Title</label><input id="e-name" value="${h(s.name)}" maxlength="200" placeholder="${h(fallbackTitle(s.files.map((f) => f.name)))}">
+      <label for="e-desc">Message</label><textarea id="e-desc">${h(s.description)}</textarea>
+      <label for="e-exp">Expires</label>
+      <select id="e-exp"><option value="" selected>${h(current)}</option><optgroup label="Change to">${expirationOptions(null, { fromNow: true })}</optgroup></select>
+      <div class="toggle-row"><label class="switch"><input type="checkbox" id="e-lim" ${s.max_views ? "checked" : ""}> Limit views</label>
+        <div class="row nowrap" id="e-lim-box" ${s.max_views ? "" : "hidden"}><span>Stop after</span><input id="e-views" type="number" min="1" value="${s.max_views || 5}" style="max-width:90px">
+          <span class="muted">views · ${s.views} used</span></div></div>
+      <div class="toggle-row"><label class="switch"><input type="checkbox" id="e-pwon" ${s.has_password ? "checked" : ""}> Require a password</label>
+        <div id="e-pw-box" ${s.has_password ? "" : "hidden"}><input id="e-pw" type="password" autocomplete="new-password" aria-label="Password"
+          placeholder="${s.has_password ? "Leave empty to keep the current password" : "New password"}"></div></div>
+      <div class="row end" style="margin-top:18px"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn">Save</button></div>
+    </form>`, (body, close) => {
+    const lim = $("#e-lim", body), pwon = $("#e-pwon", body);
+    lim.onchange = () => { $("#e-lim-box", body).hidden = !lim.checked; };
+    pwon.onchange = () => { $("#e-pw-box", body).hidden = !pwon.checked; if (pwon.checked) $("#e-pw", body).focus(); };
+    $("#ef", body).onsubmit = async (e) => {
+      e.preventDefault();
+      const pw = $("#e-pw", body).value;
+      if (pwon.checked && !s.has_password && !pw) return toast("Enter a password, or turn the password off", "bad");
+      const patch = { name: $("#e-name", body).value.trim(), description: $("#e-desc", body).value, max_views: lim.checked ? Number($("#e-views", body).value) || 0 : 0 };
+      if ($("#e-exp", body).value) patch.expiration = $("#e-exp", body).value;
+      if (!pwon.checked && s.has_password) patch.password = "";
+      else if (pwon.checked && pw) patch.password = pw;
       try {
         await api("PATCH", `/api/v1/shares/${encodeURIComponent(s.id)}`, patch);
         toast("Share updated", "ok");
@@ -630,53 +1168,42 @@ function editShare(s, done) {
   });
 }
 
-// ------------------------------------------------------------------ upload links
-
-async function linksPage(app) {
-  app.innerHTML = `
-    <div class="card"><h1>Upload links</h1><p class="muted">Let someone send files to you. Their uploads appear here.</p>
-      <form id="nf"><div class="cols">
-        <div><label for="l-name">What are you asking for?</label><input id="l-name" name="name" placeholder="e.g. Your signed contract"></div>
-        <div><label for="l-exp">Link works for</label><select id="l-exp" name="expiration">${expirationOptions("7d", { never: false })}</select></div>
-        <div><label for="l-uses">Number of uploads</label><input id="l-uses" name="max_uses" type="number" min="1" value="1"></div>
-        <div><label for="l-size">Max size <span class="hint">(e.g. 200MB)</span></label><input id="l-size" name="max_share_size" placeholder="${size(S.info["shares.max_size"])}"></div>
-      </div>
-      <label class="check"><input type="checkbox" name="simplified"> Simple page (just files, no options)</label>
-      ${S.info.smtp_enabled ? `<label class="check"><input type="checkbox" name="notify"> Email me when someone uploads</label>` : ""}
-      <div class="row end"><button class="btn">Create &amp; copy link</button></div></form>
-    </div>
-    <div class="card"><h2>Your links</h2><div id="list" class="files"><div class="muted">Loading…</div></div></div>`;
-  $("#nf").onsubmit = async (e) => {
-    e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target));
-    try {
-      const r = await api("POST", "/api/v1/reverse-shares", {
-        name: f.name, expiration: f.expiration, max_uses: Number(f.max_uses) || 1,
-        max_share_size: f.max_share_size || undefined, simplified: !!f.simplified, notify: !!f.notify,
-      });
-      copy(r.link, "Upload link created and copied");
-      linksPage(app);
-    } catch (err) { toast(err.message, "bad"); }
-  };
-  const { reverse_shares } = await api("GET", "/api/v1/reverse-shares");
-  const list = $("#list");
-  if (!reverse_shares.length) { list.innerHTML = `<div class="empty">No upload links yet.</div>`; return; }
-  list.innerHTML = reverse_shares.map((r) => `
-    <div class="file item"><div class="ext">⇣</div>
-      <div class="name">${h(r.name || "Upload link")}<div class="muted small">${r.remaining_uses} use${r.remaining_uses === 1 ? "" : "s"} left · expires ${when(r.expires_at)} · up to ${size(r.max_share_size)} · ${r.shares.length} received</div>
-        ${r.shares.map((s) => `<div class="small">→ <a href="/s/${encodeURIComponent(s.id)}" data-link>${h(s.name || s.id)}</a> <span class="muted">${s.file_count} file${s.file_count === 1 ? "" : "s"} · ${size(s.size)} · ${when(s.created_at)}</span></div>`).join("")}</div>
-      <div class="row actions"><button class="btn secondary small" data-copy="${h(r.link)}" data-copy-msg="Link copied">Copy link</button>
-      <button class="btn danger small" data-del="${h(r.id)}">Delete</button></div>
-    </div>`).join("");
-  bindCopy(list);
-  $$("[data-del]", list).forEach((b) => armed(b, async () => {
-    await api("DELETE", `/api/v1/reverse-shares/${encodeURIComponent(b.dataset.del)}`);
-    toast("Upload link deleted", "ok");
-    linksPage(app);
-  }));
+/** Add files to a finished share or remove some; recipients see the change right away. */
+function editFiles(s, done) {
+  let files = s.files.slice();
+  let changedAny = false;
+  modal(`Files in “${shareTitle(s)}”`, `<div class="files" id="ef-have"></div>${dropZone("ef-")}<div class="files" id="ef-new"></div>
+    <div class="row end" style="margin-top:16px"><button class="btn" data-close>Done</button></div>`, (body) => {
+    const U = uploader({ existing: s, alive: () => body.isConnected, changed: () => { changedAny = true; drawNew(); } });
+    const drawHave = () => {
+      $("#ef-have", body).innerHTML = files.map((f) => {
+        const k = kind(f);
+        return `<div class="file"><div class="ext ${k.cls}">${h(k.tag)}</div><div class="name">${h(f.name)}<div class="muted small">${h(k.label)}</div></div>
+          <div class="meta">${size(f.size)}</div>
+          <button type="button" class="btn ghost small" data-del="${h(f.id)}" aria-label="Remove ${h(f.name)}" ${files.length + U.stats().done < 2 ? 'disabled title="A share keeps at least one file"' : ""}>✕</button></div>`;
+      }).join("");
+      $$("[data-del]", body).forEach((b) => (b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await api("DELETE", `/api/v1/shares/${encodeURIComponent(s.id)}/files/${encodeURIComponent(b.dataset.del)}`);
+          files = files.filter((f) => f.id !== b.dataset.del);
+          changedAny = true;
+          drawHave();
+        } catch (e) { toast(e.message, "bad"); b.disabled = false; }
+      }));
+    };
+    const drawNew = () => {
+      if (!body.isConnected) return;
+      $("#ef-new", body).innerHTML = uploadRows(U);
+      bindUploadRows($("#ef-new", body), U);
+      drawHave();
+    };
+    bindDrop(body, "ef-", U.add);
+    drawHave();
+  }, { onClose: () => { if (changedAny) done(); } });
 }
 
-// ------------------------------------------------------------------ API keys & account
+// ------------------------------------------------------------------ Agents
 
 function mcpSlug() { return (S.info["brand.name"] || "files").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""); }
 function baseUrl() { return (S.info["server.public_url"] || location.origin).replace(/\/$/, ""); }
@@ -698,96 +1225,120 @@ function connectGuide(key) {
   return `<h3>1. Add to your agent's MCP settings <span class="hint">(Claude, Cursor, VS Code…)</span></h3>${codeBlock(mcpConfig(key))}
     <h3>2. Or call the API directly</h3>${curlExamples(key).map(([t, c]) => `<div class="muted small">${h(t)}</div>${codeBlock(c)}`).join("")}`;
 }
+/** MCP / curl / full guide tabs, shared by Agents and the public guide. */
+async function guideTabs(el, key) {
+  el.innerHTML = `<div class="tabs" role="tablist"><button class="on" data-t="mcp">MCP</button><button data-t="curl">curl</button><button data-t="full">Full guide</button></div>
+    <div id="guide"></div><p class="small muted">Machine-readable: <a href="/llms.txt">/llms.txt</a> · <a href="/api/v1/openapi.json">OpenAPI</a></p>`;
+  let full = null;
+  const show = async (t) => {
+    $$("[data-t]", el).forEach((b) => b.classList.toggle("on", b.dataset.t === t));
+    const g = $("#guide", el);
+    if (t === "full") { full = full || (await (await fetch("/llms.txt")).text()); g.innerHTML = `<pre>${h(full)}</pre>`; return; }
+    g.innerHTML = t === "mcp" ? `<p>Add this to your agent's MCP settings (Claude, Cursor, VS Code and others)${key === "hk_your_key" ? ", with your key in place of <code>hk_your_key</code>" : ""}:</p>${codeBlock(mcpConfig(key))}`
+      : curlExamples(key).map(([t2, c]) => `<p>${h(t2)}:</p>${codeBlock(c)}`).join("");
+    bindCopy(g);
+  };
+  $$("[data-t]", el).forEach((b) => (b.onclick = () => show(b.dataset.t)));
+  await show("mcp");
+}
 
-async function accountPage(app) {
-  const me = S.me;
+async function agentsPage(app) {
   app.innerHTML = `
-    <div class="card"><h1>API keys</h1>
-      <p class="muted">Start here to connect an AI agent or script: create a key, copy it once, paste the MCP config into your agent.</p>
-      <form id="kf" class="keyform">
-        <div><label for="k-name">Key name</label><input id="k-name" name="name" placeholder="e.g. Research agent"></div>
-        <div><label for="k-scope">Access</label><select id="k-scope" name="scope">
-          <option value="read,write">Read &amp; write</option><option value="read">Read only</option>
-          ${me.is_admin ? '<option value="read,write,admin">Admin</option>' : ""}</select></div>
-        <div><label for="k-exp">Expires</label><select id="k-exp" name="expires_days"><option value="0">Never</option><option value="7">In 7 days</option><option value="30">In 30 days</option><option value="90">In 90 days</option><option value="365">In 1 year</option></select></div>
-        <div class="kf-btn"><button class="btn">Create key</button></div>
-      </form>
-      <p class="muted small">Read &amp; write: upload, edit and delete shares. Read only: list and read files. Admin: also manage users and settings.</p>
-      <div id="newkey"></div>
-      <h2 style="margin-top:22px">Your keys</h2><div id="keys" class="files"><div class="muted">Loading…</div></div>
-    </div>
-    <div class="card"><h2>How agents connect</h2><p class="muted">Replace <code>hk_your_key</code> with a key from above. Full guide: <a href="/docs" data-link>Agent docs</a> · <a href="/llms.txt">llms.txt</a> · <a href="/api/v1/openapi.json">OpenAPI</a></p>
-      ${connectGuide("hk_your_key")}</div>
-    <div class="card"><h2>Profile</h2>
-      <form id="af"><div class="cols">
-        <div><label for="p-user">Username</label><input id="p-user" name="username" value="${h(me.username)}"></div>
-        <div><label for="p-mail">Email</label><input id="p-mail" name="email" type="email" value="${h(me.email)}"></div></div>
-        <div class="row end" style="margin-top:14px"><button class="btn secondary">Save profile</button></div></form>
-      <form id="pf"><h3 style="margin-top:20px">Change password</h3><div class="cols">
-        <div><label for="p-old">Current password</label><input id="p-old" name="old_password" type="password" autocomplete="current-password"></div>
-        <div><label for="p-new">New password</label><input id="p-new" name="new_password" type="password" minlength="8" autocomplete="new-password"></div></div>
-        <div class="row end" style="margin-top:14px"><button class="btn secondary">Change password</button></div></form>
-    </div>`;
-  bindCopy(app);
-  $("#af").onsubmit = async (e) => {
-    e.preventDefault();
-    try { S.me = await api("PATCH", "/api/v1/me", Object.fromEntries(new FormData(e.target))); toast("Profile saved", "ok"); } catch (err) { toast(err.message, "bad"); }
-  };
-  $("#pf").onsubmit = async (e) => {
-    e.preventDefault();
-    try { await api("POST", "/api/v1/me/password", Object.fromEntries(new FormData(e.target)), { keepToken: true }); toast("Password changed", "ok"); e.target.reset(); } catch (err) { toast(err.message, "bad"); }
-  };
-  $("#kf").onsubmit = async (e) => {
-    e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target));
-    try {
-      const r = await api("POST", "/api/v1/me/keys", { name: f.name, scopes: f.scope.split(","), expires_days: Number(f.expires_days) || 0 });
-      $("#newkey").innerHTML = `<div class="newkey"><b>Copy this key now — it won't be shown again.</b>
-        <div class="linkbox"><input readonly value="${h(r.key)}" aria-label="New API key"><button class="btn" data-copy="${h(r.key)}" data-copy-msg="Key copied">Copy key</button></div>
-        ${connectGuide(r.key)}</div>`;
-      bindCopy($("#newkey"));
-      e.target.reset();
-      drawKeys();
-    } catch (err) { toast(err.message, "bad"); }
-  };
-  await drawKeys();
+    <div class="card"><div class="spread"><div><h1>Agents</h1><p class="muted" style="margin:0">AI agents and scripts can upload, share and read files with an API key.</p></div>
+      <button class="btn" id="newkey">+ New key</button></div>
+      <h2 style="margin-top:24px">API keys</h2><div id="keys" class="table"><div class="muted">Loading…</div></div></div>
+    <div class="card"><h2>How agents connect</h2><div id="guide-tabs"></div></div>`;
+  $("#newkey").onclick = newKeyDialog;
+  await Promise.all([drawKeys(), guideTabs($("#guide-tabs"), "hk_your_key")]);
 }
 async function drawKeys() {
   const { keys } = await api("GET", "/api/v1/me/keys");
   const el = $("#keys");
   if (!el) return;
-  if (!keys.length) { el.innerHTML = `<div class="empty">No keys yet. Create one above.</div>`; return; }
-  el.innerHTML = keys.map((k) => `<div class="file item"><div class="ext">key</div>
-      <div class="name">${h(k.name)} ${k.scopes.split(",").map((s) => `<span class="badge ${s === "admin" ? "accent" : ""}">${h(s)}</span>`).join(" ")}
-        <div class="muted small"><span class="mono">${h(k.prefix)}…</span> · created ${when(k.created_at)} · last used ${k.last_used_at ? when(k.last_used_at) : "never"}${k.expires_at ? " · expires " + when(k.expires_at) : ""}</div></div>
-      <div class="row actions"><button class="btn danger small" data-rk="${h(k.id)}">Revoke</button></div></div>`).join("");
-  $$("[data-rk]", el).forEach((b) => armed(b, async () => {
-    await api("DELETE", `/api/v1/me/keys/${encodeURIComponent(b.dataset.rk)}`);
-    toast("Key revoked", "ok");
-    drawKeys();
-  }));
+  if (!keys.length) {
+    el.innerHTML = `<div class="empty"><b>No keys yet</b><p>Create a key, then paste the MCP config it shows into your agent.</p><button class="btn" id="newkey2">Create a key</button></div>`;
+    $("#newkey2").onclick = newKeyDialog;
+    return;
+  }
+  el.innerHTML = keys.map((k) => `<div class="trow keys" role="row"><span><span class="ext">key</span></span>
+      <span class="tcell-title"><b>${h(k.name || "Unnamed key")}</b>
+        <span class="muted small"><span class="mono">${h(k.prefix)}…</span> · created ${when(k.created_at)} · last used ${k.last_used_at ? when(k.last_used_at) : "never"}${k.expires_at ? " · expires " + when(k.expires_at) : ""}</span></span>
+      <span class="pills">${k.scopes.split(",").map((s) => `<span class="pill ${s === "admin" ? "accent" : ""}">${h(s)}</span>`).join("")}</span>
+      <span class="row nowrap end"><button class="btn danger small" data-rk="${h(k.id)}" data-name="${h(k.name)}">Revoke</button></span></div>`).join("");
+  $$("[data-rk]", el).forEach((b) => (b.onclick = () => confirmAction({
+    title: "Revoke this key?",
+    text: `Agents using <b>${h(b.dataset.name || "this key")}</b> stop working immediately.`,
+    action: "Revoke",
+    run: async () => { await api("DELETE", `/api/v1/me/keys/${encodeURIComponent(b.dataset.rk)}`); toast("Key revoked", "ok"); drawKeys(); },
+  })));
+}
+function newKeyDialog() {
+  modal("New API key", `
+    <form id="kf">
+      <label for="k-name">Name</label><input id="k-name" name="name" placeholder="e.g. Research agent" required>
+      <div class="cols">
+        <div><label for="k-scope">Access</label><select id="k-scope" name="scope">
+          <option value="read,write">Read &amp; write</option><option value="read">Read only</option>
+          ${S.me.is_admin ? '<option value="read,write,admin">Admin</option>' : ""}</select></div>
+        <div><label for="k-exp">Expires</label><select id="k-exp" name="expires_days"><option value="0">Never</option><option value="7">In 7 days</option>
+          <option value="30">In 30 days</option><option value="90">In 90 days</option><option value="365">In 1 year</option></select></div>
+      </div>
+      <p class="muted small">Read &amp; write: upload, edit and delete shares. Read only: list and read files. Admin: also manage users and settings.</p>
+      <div class="row end"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn">Create key</button></div>
+    </form>`, (body) => {
+    $("#k-name", body).focus();
+    $("#kf", body).onsubmit = async (e) => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.target));
+      try {
+        const r = await api("POST", "/api/v1/me/keys", { name: f.name, scopes: f.scope.split(","), expires_days: Number(f.expires_days) || 0 });
+        body.innerHTML = `<div class="notice"><b>Copy this key now. It won't be shown again.</b></div>
+          <div class="linkbox"><input readonly value="${h(r.key)}" aria-label="New API key"><button class="btn" data-copy="${h(r.key)}" data-copy-msg="Key copied">Copy key</button></div>
+          ${connectGuide(r.key)}<div class="row end"><button class="btn" data-close>Done</button></div>`;
+        bindCopy(body);
+        drawKeys();
+      } catch (err) { toast(err.message, "bad"); }
+    };
+  }, { wide: true });
 }
 
-// ------------------------------------------------------------------ docs
-
 async function docsPage(app) {
-  const txt = await (await fetch("/llms.txt")).text();
   app.innerHTML = `
     <div class="card"><h1>Connect an AI agent</h1>
       <p class="muted">Agents can upload files, share links, read what people send and create upload links.
-      ${S.me ? `Create an API key on the <a href="/account" data-link>API keys</a> page.` : `Sign in and create an API key on the API keys page.`}</p>
-      <div class="tabs" role="tablist"><button class="on" data-t="mcp">MCP</button><button data-t="curl">curl</button><button data-t="full">Full guide</button></div>
-      <div id="tab"></div>
-      <p class="small muted">Machine-readable: <a href="/llms.txt">/llms.txt</a> · <a href="/api/v1/openapi.json">OpenAPI</a></p>
+      <a href="/signin?next=/agents" data-link>Sign in</a> to create an API key.</p>
+      <div id="guide-tabs"></div>
     </div>`;
-  const tabs = {
-    mcp: `<p>Add this to your agent's MCP settings (Claude, Cursor, VS Code and others):</p>${codeBlock(mcpConfig("hk_your_key"))}`,
-    curl: curlExamples("hk_your_key").map(([t, c]) => `<p>${h(t)}:</p>${codeBlock(c)}`).join(""),
-    full: `<pre>${h(txt)}</pre>`,
+  await guideTabs($("#guide-tabs"), "hk_your_key");
+}
+
+// ------------------------------------------------------------------ profile
+
+function profilePage(app) {
+  const me = S.me;
+  app.innerHTML = `
+    <div class="card"><div class="who"><div class="avatar big">${initial(me.username)}</div><div><h1 style="margin:0">${h(me.username)}</h1>
+      <div class="muted">${h(me.email)}${me.is_admin ? ' · <span class="pill accent">admin</span>' : ""}</div></div></div></div>
+    <div class="card"><h2>Profile</h2>
+      <form id="af"><div class="cols">
+        <div><label for="p-user">Username</label><input id="p-user" name="username" value="${h(me.username)}"></div>
+        <div><label for="p-mail">Email</label><input id="p-mail" name="email" type="email" value="${h(me.email)}"></div></div>
+        <div class="row end" style="margin-top:14px"><button class="btn secondary">Save profile</button></div></form></div>
+    <div class="card"><h2>Change password</h2>
+      <form id="pf"><div class="cols">
+        <div><label for="p-old">Current password</label><input id="p-old" name="old_password" type="password" autocomplete="current-password"></div>
+        <div><label for="p-new">New password <span class="hint">(at least 8 characters)</span></label><input id="p-new" name="new_password" type="password" minlength="8" autocomplete="new-password"></div></div>
+        <div class="row end" style="margin-top:14px"><button class="btn secondary">Change password</button></div></form></div>`;
+  $("#af").onsubmit = async (e) => {
+    e.preventDefault();
+    try { S.me = await api("PATCH", "/api/v1/me", Object.fromEntries(new FormData(e.target))); toast("Profile saved", "ok"); profilePage(app); nav(); }
+    catch (err) { toast(err.message, "bad"); }
   };
-  const show = (t) => { $("#tab").innerHTML = tabs[t]; bindCopy($("#tab")); $$("[data-t]").forEach((b) => b.classList.toggle("on", b.dataset.t === t)); };
-  $$("[data-t]").forEach((b) => (b.onclick = () => show(b.dataset.t)));
-  show("mcp");
+  $("#pf").onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api("POST", "/api/v1/me/password", Object.fromEntries(new FormData(e.target)), { keepToken: true }); toast("Password changed", "ok"); e.target.reset(); }
+    catch (err) { toast(err.message, "bad"); }
+  };
 }
 
 // ------------------------------------------------------------------ admin
@@ -815,33 +1366,42 @@ async function adminOverview(app) {
 
 async function adminUsers(app) {
   app.innerHTML = `${adminTabs("/admin/users")}
-    <div class="card"><h1>Users</h1><p class="muted">Invite people and choose who is an administrator.</p>
-      <form id="uf" class="cols">
+    <div class="card"><div class="spread"><div><h1>Users</h1><p class="muted" style="margin:0">Invite people and choose who is an administrator.</p></div>
+      <button class="btn" id="adduser">+ Add user</button></div>
+      <input class="search" id="q" placeholder="Search users" aria-label="Search users" style="margin-top:18px">
+      <div id="list" class="table" style="margin-top:8px"><div class="muted">Loading…</div></div></div>`;
+  $("#adduser").onclick = addUserDialog;
+  await drawUsers();
+}
+function addUserDialog() {
+  modal("Add user", `
+    <form id="uf">
+      <div class="cols">
         <div><label for="u-name">Username</label><input id="u-name" name="username" required minlength="3"></div>
         <div><label for="u-mail">Email</label><input id="u-mail" name="email" type="email" required></div>
-        <div><label for="u-pw">Password <span class="hint">(blank = generate one)</span></label><input id="u-pw" name="password" type="password" autocomplete="new-password"></div>
-        <div><label>&nbsp;</label><label class="check" style="margin:0"><input type="checkbox" name="is_admin"> Administrator</label></div>
-        <div class="row end span2"><button class="btn">Add user</button></div>
-      </form>
-      <div id="created"></div>
-    </div>
-    <div class="card">${filterBox("Search users")}<div id="list" class="files" style="margin-top:12px"><div class="muted">Loading…</div></div></div>`;
-  $("#uf").onsubmit = async (e) => {
-    e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target));
-    try {
-      const r = await api("POST", "/api/v1/admin/users", { username: f.username, email: f.email, password: f.password, is_admin: !!f.is_admin });
-      e.target.reset();
-      toast("User added", "ok");
-      $("#created").innerHTML = r.password
-        ? `<div class="newkey"><b>Generated password for ${h(r.user.username)} — shown once.</b>
-           <div class="linkbox"><input readonly value="${h(r.password)}" aria-label="Generated password"><button class="btn" data-copy="${h(r.password)}">Copy</button></div>
-           <div class="muted small">${S.info.smtp_enabled ? "An invite email with this password was sent." : "Email is off, so give it to them yourself."}</div></div>` : "";
-      bindCopy($("#created"));
-      drawUsers();
-    } catch (err) { toast(err.message, "bad"); }
-  };
-  await drawUsers();
+      </div>
+      <label for="u-pw">Password <span class="hint">(leave empty to generate one)</span></label><input id="u-pw" name="password" type="password" autocomplete="new-password">
+      <label class="check"><input type="checkbox" name="is_admin"> Administrator</label>
+      <div class="row end" style="margin-top:16px"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn">Add user</button></div>
+    </form>`, (body) => {
+    $("#u-name", body).focus();
+    $("#uf", body).onsubmit = async (e) => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.target));
+      try {
+        const r = await api("POST", "/api/v1/admin/users", { username: f.username, email: f.email, password: f.password, is_admin: !!f.is_admin });
+        toast("User added", "ok");
+        drawUsers();
+        body.innerHTML = r.password
+          ? `<p>Generated password for <b>${h(r.user.username)}</b>. It's shown once.</p>
+             <div class="linkbox"><input readonly value="${h(r.password)}" aria-label="Generated password"><button class="btn" data-copy="${h(r.password)}">Copy</button></div>
+             <p class="muted small">${S.info.smtp_enabled ? "An invite email with this password was sent." : "Email is off, so give it to them yourself."}</p>
+             <div class="row end"><button class="btn" data-close>Done</button></div>`
+          : `<p><b>${h(r.user.username)}</b> can sign in now.</p><div class="row end"><button class="btn" data-close>Done</button></div>`;
+        bindCopy(body);
+      } catch (err) { toast(err.message, "bad"); }
+    };
+  });
 }
 async function drawUsers() {
   const { users } = await api("GET", "/api/v1/admin/users");
@@ -849,50 +1409,70 @@ async function drawUsers() {
   if (!list) return;
   list.innerHTML = users.map((u) => {
     const me = u.id === S.me.id;
-    return `<div class="file item"><div class="avatar">${h((u.username[0] || "?").toUpperCase())}</div>
-      <div class="name">${h(u.username)} ${u.is_admin ? '<span class="badge accent">admin</span>' : ""} ${me ? '<span class="badge">you</span>' : ""}
-        <div class="muted small">${h(u.email)} · joined ${when(u.created_at)}</div></div>
-      ${me ? "" : `<div class="row actions">
-        <button class="btn secondary small" data-admin="${h(u.id)}" data-on="${u.is_admin ? "0" : "1"}">${u.is_admin ? "Remove admin" : "Make admin"}</button>
-        <button class="btn secondary small" data-pw="${h(u.id)}" data-name="${h(u.username)}">Set password</button>
-        <button class="btn danger small" data-del="${h(u.id)}">Delete</button></div>`}</div>`;
+    return `<div class="trow users item" role="row"><span><span class="avatar">${initial(u.username)}</span></span>
+      <span class="tcell-title"><span><b>${h(u.username)}</b> ${u.is_admin ? '<span class="pill accent">admin</span>' : ""} ${me ? '<span class="pill">you</span>' : ""}</span>
+        <span class="muted small">${h(u.email)} · joined ${when(u.created_at)}</span></span>
+      <span class="row nowrap end">${me ? "" : `<button class="btn ghost small icon" data-menu="${h(u.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${h(u.username)}" title="More">⋯</button>`}</span></div>`;
   }).join("");
-  bindFilter(list);
-  $$("[data-admin]", list).forEach((b) => (b.onclick = async () => {
-    try { await api("PATCH", `/api/v1/admin/users/${encodeURIComponent(b.dataset.admin)}`, { is_admin: b.dataset.on === "1" }); toast("User updated", "ok"); drawUsers(); }
-    catch (e) { toast(e.message, "bad"); }
-  }));
-  $$("[data-pw]", list).forEach((b) => (b.onclick = () => modal("Set password for " + b.dataset.name, `
-      <form id="spf"><label for="sp">New password <span class="hint">(at least 8 characters)</span></label><input id="sp" type="password" minlength="8" required autocomplete="new-password">
-      <div class="row end" style="margin-top:16px"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn">Save</button></div></form>`, (body, close) => {
-    $("#spf", body).onsubmit = async (e) => {
-      e.preventDefault();
-      try { await api("PATCH", `/api/v1/admin/users/${encodeURIComponent(b.dataset.pw)}`, { password: $("#sp", body).value }); toast("Password set", "ok"); close(); }
-      catch (err) { toast(err.message, "bad"); }
-    };
-  })));
-  $$("[data-del]", list).forEach((b) => armed(b, async () => {
-    await api("DELETE", `/api/v1/admin/users/${encodeURIComponent(b.dataset.del)}`);
-    toast("User and their shares deleted", "ok");
-    drawUsers();
+  $("#q").oninput = () => {
+    const q = $("#q").value.toLowerCase();
+    $$(".item", list).forEach((el) => { el.style.display = el.textContent.toLowerCase().includes(q) ? "" : "none"; });
+  };
+  $$("[data-menu]", list).forEach((b) => (b.onclick = () => {
+    const u = users.find((x) => x.id === b.dataset.menu);
+    popMenu(b, [
+      { label: u.is_admin ? "Remove admin" : "Make admin", run: async () => {
+        try { await api("PATCH", `/api/v1/admin/users/${encodeURIComponent(u.id)}`, { is_admin: !u.is_admin }); toast("User updated", "ok"); drawUsers(); }
+        catch (e) { toast(e.message, "bad"); }
+      } },
+      { label: "Set password…", run: () => modal("Set password for " + u.username, `
+          <form id="spf"><label for="sp">New password <span class="hint">(at least 8 characters)</span></label><input id="sp" type="password" minlength="8" required autocomplete="new-password">
+          <div class="row end" style="margin-top:16px"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn">Save</button></div></form>`, (body, close) => {
+        $("#sp", body).focus();
+        $("#spf", body).onsubmit = async (e) => {
+          e.preventDefault();
+          try { await api("PATCH", `/api/v1/admin/users/${encodeURIComponent(u.id)}`, { password: $("#sp", body).value }); toast("Password set", "ok"); close(); }
+          catch (err) { toast(err.message, "bad"); }
+        };
+      }) },
+      "-",
+      { label: "Delete…", danger: true, run: () => confirmAction({
+        title: `Delete ${u.username}?`,
+        text: `<b>${h(u.username)}</b> and all their shares, upload links and API keys are deleted for good.`,
+        run: async () => { await api("DELETE", `/api/v1/admin/users/${encodeURIComponent(u.id)}`); toast("User and their shares deleted", "ok"); drawUsers(); },
+      }) },
+    ]);
   }));
 }
 
 async function adminShares(app) {
   app.innerHTML = `${adminTabs("/admin/shares")}
-    <div class="card"><h1>All shares</h1><p class="muted">Every share on this server, including expired, unfinished and removed ones.</p>
-    ${filterBox("Search by title, id, file or user")}<div id="list" class="files" style="margin-top:12px"><div class="muted">Loading…</div></div></div>`;
+    <div class="card"><h1>All shares</h1><p class="muted">Every share on this server, including unfinished and removed ones.</p>
+    <input class="search" id="q" placeholder="Search title, file or user" aria-label="Search shares">
+    <div id="list" class="table" style="margin-top:8px"><div class="muted">Loading…</div></div></div>`;
   const { shares } = await api("GET", "/api/v1/shares/all");
   const list = $("#list");
   if (!shares.length) { list.innerHTML = `<div class="empty">No shares yet.</div>`; return; }
-  list.innerHTML = shares.map((s) => shareRow(s, { admin: true })).join("");
-  bindCopy(list);
-  bindFilter(list);
-  $$("[data-del]", list).forEach((b) => armed(b, async () => {
-    await api("DELETE", `/api/v1/shares/${encodeURIComponent(b.dataset.del)}`);
-    toast("Share deleted", "ok");
-    b.closest(".item").remove();
-  }));
+  const reload = () => adminShares(app);
+  list.innerHTML = shares.map((s) => {
+    const pills = [
+      s.completed === false ? `<span class="pill">unfinished</span>` : "",
+      s.removed_reason ? `<span class="pill bad">removed</span>` : "",
+      s.expires_at && s.expires_at * 1000 < Date.now() ? `<span class="pill">expired</span>` : "",
+      s.has_password ? `<span class="pill" title="Password protected">🔒</span>` : "",
+    ].join("");
+    const by = s.creator ? `by ${h(s.creator)}` : s.sender ? `from ${h(s.sender)} via upload link` : "anonymous";
+    return `<div class="trow admin item" role="row" data-id="${h(s.id)}"><span>${fileIcon(s)}</span>
+      <span class="tcell-title"><a href="/s/${encodeURIComponent(s.id)}" data-link>${h(shareTitle(s))}</a>
+        <span class="muted small">${by} · ${plural(s.file_count, "file")} · ${size(s.size)} · ${s.expires_at ? "expires " + when(s.expires_at) : "no expiry"}</span></span>
+      <span class="pills">${pills}</span>
+      <span class="row nowrap end"><button class="btn ghost small icon" data-menu="${h(s.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More">⋯</button></span></div>`;
+  }).join("");
+  $("#q").oninput = () => {
+    const q = $("#q").value.toLowerCase();
+    $$(".item", list).forEach((el) => { el.style.display = el.textContent.toLowerCase().includes(q) ? "" : "none"; });
+  };
+  $$("[data-menu]", list).forEach((b) => (b.onclick = () => shareMenu(b, shares.find((s) => s.id === b.dataset.menu), reload, { admin: true })));
 }
 
 function settingInput(d) {
@@ -957,7 +1537,7 @@ async function adminSettings(app) {
     const letters = logoLetters(current("brand.logo_text"), name);
     $("#preview").innerHTML = `<div class="muted small" style="margin-bottom:8px">Live preview</div>
       <div class="pv"><div class="pv-bar"><span class="logo" style="background:${h(accent)}">${h(letters)}</span><b>${h(name)}</b>
-        <span class="pv-nav">Upload · My shares · API keys</span></div>
+        <span class="pv-nav">Upload · Shares · Agents</span></div>
         <div class="pv-body"><div class="pv-title">${h(name)}</div><div class="muted">${h(current("brand.tagline") || "")}</div>
         <span class="btn small" style="background:${h(accent)};margin-top:10px">Upload files</span></div>
         ${current("brand.footer") ? `<div class="muted small pv-foot">${h(current("brand.footer"))}</div>` : ""}</div>`;
@@ -1027,6 +1607,7 @@ async function adminSettings(app) {
     if (S.token) {
       try { S.me = (await api("GET", "/api/v1/me")).user; } catch { signOutLocal(); }
     }
+    await countNewReceived();
   } catch (e) {
     $("#app").innerHTML = `<div class="card narrow center"><h2>Can't reach the server</h2><p class="muted">${h(e.message)}</p></div>`;
     return;

@@ -55,6 +55,8 @@ pub struct CreateShareInput {
     pub recipients: Vec<String>,
     pub metadata: Option<Value>,
     pub reverse_share_token: Option<String>,
+    /// Name or email of the person sending through an upload link.
+    pub sender: Option<String>,
     pub files: Vec<InlineFile>,
     /// Lock the share and make it visible. Defaults to true when files are included inline.
     pub complete: Option<bool>,
@@ -101,6 +103,13 @@ pub async fn create_share(state: &State, caller: &Caller, input: CreateShareInpu
             }
             None
         }
+    };
+    if reverse.is_some() && restricts_access(input.id.as_deref(), input.password.as_deref(), input.max_views, &input.recipients) {
+        return Err(not_for_upload_links());
+    }
+    let created_via = match (&caller.token_hash, caller.via_api_key) {
+        (Some(hash), true) => state.db.token_by_hash(hash)?.map(|t| t.name).unwrap_or_default(),
+        _ => String::new(),
     };
 
     let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -174,6 +183,9 @@ pub async fn create_share(state: &State, caller: &Caller, input: CreateShareInpu
         metadata,
         upload_key_hash: util::sha256_hex(owner_key.as_bytes()),
         storage: state.storage.kind.clone(),
+        sender: input.sender.unwrap_or_default().trim().chars().take(200).collect(),
+        created_via,
+        received_by: reverse.as_ref().map(|r| r.creator_id.clone()),
     };
     state.db.insert_share(&share, &recipients)?;
 
@@ -184,6 +196,19 @@ pub async fn create_share(state: &State, caller: &Caller, input: CreateShareInpu
     }
     let share = if auto_complete { complete_share(state, &share.id).await? } else { share };
     Ok((share, owner_key))
+}
+
+/// Whether options are set that only the person sharing may choose. Files sent through an
+/// upload link belong to the link's owner, so the sender can't lock them or pick their link.
+pub fn restricts_access(id: Option<&str>, password: Option<&str>, max_views: Option<i64>, recipients: &[String]) -> bool {
+    id.is_some_and(|s| !s.trim().is_empty())
+        || password.is_some_and(|p| !p.is_empty())
+        || max_views.is_some_and(|v| v > 0)
+        || recipients.iter().any(|r| !r.trim().is_empty())
+}
+
+pub fn not_for_upload_links() -> ApiError {
+    ApiError::bad("not_allowed", "Files sent through an upload link can't have a custom link, password, view limit or recipients")
 }
 
 /// Trimmed recipient addresses; fails when emailing recipients is off or an address is malformed.
@@ -200,8 +225,11 @@ pub fn clean_recipients(state: &AppState, list: &[String]) -> ApiResult<Vec<Stri
 
 // ---------------------------------------------------------------- permissions
 
+/// The person who shared it, the owner of the upload link it came through, or an admin.
 pub fn is_owner(caller: &Caller, share: &Share) -> bool {
-    caller.is_admin() || (share.creator_id.is_some() && caller.user_id() == share.creator_id.as_deref())
+    let me = caller.user_id();
+    caller.is_admin()
+        || (me.is_some() && (me == share.creator_id.as_deref() || me == share.received_by.as_deref()))
 }
 
 pub fn owner_key_ok(share: &Share, key: Option<&str>) -> bool {
@@ -213,7 +241,8 @@ pub fn can_manage(caller: &Caller, share: &Share, owner_key: Option<&str>) -> Ap
     if owner_key_ok(share, owner_key) {
         return Ok(());
     }
-    if share.creator_id.is_some() && caller.user_id() == share.creator_id.as_deref() {
+    let me = caller.user_id();
+    if me.is_some() && (me == share.creator_id.as_deref() || me == share.received_by.as_deref()) {
         caller.require("write")?;
         return Ok(());
     }
@@ -351,8 +380,8 @@ where
     S: Stream<Item = Result<Bytes, E>> + Unpin,
     E: std::fmt::Display,
 {
-    if share.completed {
-        return Err(ApiError::bad("share_completed", "This share is completed; reopen it to add files"));
+    if share.completed && share.reverse_share_id.is_some() {
+        return Err(sent_files_are_fixed());
     }
     let file_id = match file_id.filter(|f| !f.is_empty()) {
         Some(f) => {
@@ -394,7 +423,14 @@ where
         return Ok(ChunkResult { file_id, received_bytes: received, complete: false, file: None });
     }
     let row = finalize_file(state, share, &file_id, name, &part).await?;
+    if share.completed {
+        files_changed(state, &share.id).await?;
+    }
     Ok(ChunkResult { file_id, received_bytes: received, complete: true, file: Some(file_json(state, share, &row)) })
+}
+
+fn sent_files_are_fixed() -> ApiError {
+    ApiError::bad("share_completed", "Files sent through an upload link can't be changed")
 }
 
 pub async fn add_file_bytes(state: &State, share: &Share, name: &str, data: Bytes) -> ApiResult<FileRow> {
@@ -431,13 +467,46 @@ async fn finalize_file(state: &State, share: &Share, file_id: &str, name: &str, 
 }
 
 pub async fn remove_file(state: &State, share: &Share, file_id: &str) -> ApiResult<()> {
-    if share.completed {
-        return Err(ApiError::bad("share_completed", "Reopen the share before removing files"));
-    }
     let f = state.db.file(&share.id, file_id)?.ok_or_else(|| ApiError::not_found("File not found"))?;
+    if share.completed {
+        if share.reverse_share_id.is_some() {
+            return Err(sent_files_are_fixed());
+        }
+        if state.db.files(&share.id)?.len() <= 1 {
+            return Err(ApiError::bad("share_empty", "A share needs at least one file; delete the share instead"));
+        }
+    }
     state.storage.delete(&Storage::file_key(&share.id, &f.id)).await?;
     state.db.delete_file(&f.id)?;
+    if share.completed {
+        files_changed(state, &share.id).await?;
+    }
     Ok(())
+}
+
+/// A finished share gained or lost a file: rebuild its zip and scan what's new.
+async fn files_changed(state: &State, id: &str) -> ApiResult<()> {
+    state.db.set_zip_ready(id, false)?;
+    let _ = state.storage.delete(&Storage::zip_key(id)).await;
+    start_jobs(state, id, state.db.files(id)?.len());
+    Ok(())
+}
+
+fn start_jobs(state: &State, id: &str, file_count: usize) {
+    if file_count > 1 && state.flag("shares.zip_enabled") {
+        let st = state.clone();
+        let sid = id.to_string();
+        tokio::spawn(async move {
+            if let Err(e) = build_zip(&st, &sid).await {
+                tracing::warn!("zip for {sid} failed: {e:#}");
+            }
+        });
+    }
+    if state.flag("scan.enabled") {
+        let st = state.clone();
+        let sid = id.to_string();
+        tokio::spawn(async move { scan::scan_share(&st, &sid).await });
+    }
 }
 
 // ---------------------------------------------------------------- completing
@@ -474,21 +543,10 @@ pub async fn complete_share(state: &State, id: &str) -> ApiResult<Share> {
         for r in recipients {
             mail::send_later(state.clone(), r, subject.clone(), body.clone());
         }
+        // Emailed once: completing again after a reopen must not send it twice.
+        state.db.set_recipients(id, &[])?;
     }
-    if files.len() > 1 && state.flag("shares.zip_enabled") {
-        let st = state.clone();
-        let sid = id.to_string();
-        tokio::spawn(async move {
-            if let Err(e) = build_zip(&st, &sid).await {
-                tracing::warn!("zip for {sid} failed: {e:#}");
-            }
-        });
-    }
-    if state.flag("scan.enabled") {
-        let st = state.clone();
-        let sid = id.to_string();
-        tokio::spawn(async move { scan::scan_share(&st, &sid).await });
-    }
+    start_jobs(state, id, files.len());
     Ok(share)
 }
 
@@ -503,6 +561,8 @@ pub async fn reopen_share(state: &State, id: &str) -> ApiResult<Share> {
 
 async fn build_zip(state: &State, share_id: &str) -> anyhow::Result<()> {
     let files = state.db.files(share_id)?;
+    let zipped: Vec<String> = files.iter().map(|f| f.id.clone()).collect();
+    let unchanged = || -> anyhow::Result<bool> { Ok(state.db.files(share_id)?.iter().map(|f| &f.id).eq(zipped.iter())) };
     let tmp = state.data_dir.join("tmp").join(format!("{share_id}-{}.zip", util::random_id(6)));
     let level = state.number("shares.zip_level").min(9) as i64;
     let storage = state.storage.clone();
@@ -534,10 +594,15 @@ async fn build_zip(state: &State, share_id: &str) -> anyhow::Result<()> {
         Ok(())
     })
     .await??;
+    // Files changed while zipping: a newer build is on its way, so this one must not replace it.
+    if !unchanged()? {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Ok(());
+    }
     state.storage.put_file(&Storage::zip_key(share_id), &tmp).await?;
     let _ = tokio::fs::remove_file(&tmp).await;
     // Only mark ready if the share is still completed (it may have been reopened).
-    if state.db.share(share_id)?.is_some_and(|s| s.completed) {
+    if unchanged()? && state.db.share(share_id)?.is_some_and(|s| s.completed) {
         state.db.set_zip_ready(share_id, true)?;
     }
     Ok(())
@@ -596,9 +661,11 @@ pub fn share_json(state: &AppState, share: &Share, files: &[FileRow], owner: boo
         "file_count": files.len(),
         "zip_url": if share.zip_ready { Value::String(format!("{}/api/v1/shares/{}/zip", state.public_url(), share.id)) } else { Value::Null },
         "creator": creator,
+        "sender": share.sender,
         "files": files.iter().map(|f| file_json(state, share, f)).collect::<Vec<_>>(),
     });
     if owner {
+        v["created_via"] = json!(share.created_via);
         v["recipients"] = json!(state.db.recipients(&share.id).unwrap_or_default());
         v["reverse_share_id"] = json!(share.reverse_share_id);
         v["storage"] = json!(share.storage);

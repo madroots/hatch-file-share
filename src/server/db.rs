@@ -59,7 +59,9 @@ CREATE TABLE IF NOT EXISTS shares (
     removed_reason TEXT,
     metadata TEXT NOT NULL DEFAULT '{}',
     upload_key_hash TEXT NOT NULL DEFAULT '',
-    storage TEXT NOT NULL DEFAULT 'local'
+    storage TEXT NOT NULL DEFAULT 'local',
+    sender TEXT NOT NULL DEFAULT '',
+    created_via TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS share_recipients (
     share_id TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
@@ -126,6 +128,13 @@ pub struct Share {
     #[serde(skip)]
     pub upload_key_hash: String,
     pub storage: String,
+    /// Who sent it, as typed on an upload-link page.
+    pub sender: String,
+    /// Name of the API key that created it, if an agent did.
+    pub created_via: String,
+    /// Owner of the upload link it came through (read-only, joined in).
+    #[serde(skip)]
+    pub received_by: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -200,9 +209,20 @@ fn share_row(r: &Row) -> rusqlite::Result<Share> {
         metadata: serde_json::from_str(&meta).unwrap_or(serde_json::json!({})),
         upload_key_hash: r.get(14)?,
         storage: r.get(15)?,
+        sender: r.get(16)?,
+        created_via: r.get(17)?,
+        received_by: r.get(18)?,
     })
 }
-const SHARE_COLS: &str = "id, name, description, creator_id, reverse_share_id, created_at, expires_at, completed, zip_ready, views, password_hash, max_views, removed_reason, metadata, upload_key_hash, storage";
+macro_rules! share_cols {
+    () => {
+        "id, name, description, creator_id, reverse_share_id, created_at, expires_at, completed, zip_ready, views, password_hash, max_views, removed_reason, metadata, upload_key_hash, storage, sender, created_via"
+    };
+}
+const SHARE_COLS: &str = share_cols!();
+/// Stored columns plus the owner of the upload link the share came through.
+const SHARE_SELECT: &str =
+    concat!(share_cols!(), ", (SELECT creator_id FROM reverse_shares WHERE reverse_shares.id = shares.reverse_share_id)");
 
 fn file_row(r: &Row) -> rusqlite::Result<FileRow> {
     Ok(FileRow {
@@ -240,6 +260,13 @@ impl Db {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        // Columns added after the first release: CREATE TABLE IF NOT EXISTS leaves older databases without them.
+        for col in ["sender", "created_via"] {
+            let present = conn.prepare("SELECT 1 FROM pragma_table_info('shares') WHERE name = ?1")?.exists([col])?;
+            if !present {
+                conn.execute(&format!("ALTER TABLE shares ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"), [])?;
+            }
+        }
         Ok(Self(Mutex::new(conn)))
     }
 
@@ -353,11 +380,11 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction()?;
         tx.execute(
-            &format!("INSERT INTO shares({SHARE_COLS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"),
+            &format!("INSERT INTO shares({SHARE_COLS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"),
             params![
                 s.id, s.name, s.description, s.creator_id, s.reverse_share_id, s.created_at, s.expires_at,
                 s.completed as i64, s.zip_ready as i64, s.views, s.password_hash, s.max_views,
-                s.removed_reason, s.metadata.to_string(), s.upload_key_hash, s.storage
+                s.removed_reason, s.metadata.to_string(), s.upload_key_hash, s.storage, s.sender, s.created_via
             ],
         )?;
         for r in recipients {
@@ -376,15 +403,15 @@ impl Db {
     }
     pub fn share(&self, id: &str) -> DbResult<Option<Share>> {
         self.c()
-            .query_row(&format!("SELECT {SHARE_COLS} FROM shares WHERE id = ?1"), [id], share_row)
+            .query_row(&format!("SELECT {SHARE_SELECT} FROM shares WHERE id = ?1"), [id], share_row)
             .optional()
     }
     pub fn update_share(&self, s: &Share) -> DbResult<()> {
         self.c().execute(
-            "UPDATE shares SET name=?2, description=?3, expires_at=?4, completed=?5, zip_ready=?6, views=?7, password_hash=?8, max_views=?9, removed_reason=?10, metadata=?11 WHERE id=?1",
+            "UPDATE shares SET name=?2, description=?3, expires_at=?4, completed=?5, zip_ready=?6, views=?7, password_hash=?8, max_views=?9, removed_reason=?10, metadata=?11, sender=?12 WHERE id=?1",
             params![
                 s.id, s.name, s.description, s.expires_at, s.completed as i64, s.zip_ready as i64, s.views,
-                s.password_hash, s.max_views, s.removed_reason, s.metadata.to_string()
+                s.password_hash, s.max_views, s.removed_reason, s.metadata.to_string(), s.sender
             ],
         )?;
         Ok(())
@@ -405,21 +432,21 @@ impl Db {
     pub fn shares_by_user(&self, user_id: &str, now: i64) -> DbResult<Vec<Share>> {
         let c = self.c();
         let mut st = c.prepare(&format!(
-            "SELECT {SHARE_COLS} FROM shares WHERE creator_id = ?1 AND completed = 1 AND (expires_at = 0 OR expires_at > ?2) ORDER BY created_at DESC"
+            "SELECT {SHARE_SELECT} FROM shares WHERE creator_id = ?1 AND completed = 1 AND (expires_at = 0 OR expires_at > ?2) ORDER BY created_at DESC"
         ))?;
         let rows = st.query_map(params![user_id, now], share_row)?;
         rows.collect()
     }
     pub fn all_shares(&self) -> DbResult<Vec<Share>> {
         let c = self.c();
-        let mut st = c.prepare(&format!("SELECT {SHARE_COLS} FROM shares ORDER BY created_at DESC"))?;
+        let mut st = c.prepare(&format!("SELECT {SHARE_SELECT} FROM shares ORDER BY created_at DESC"))?;
         let rows = st.query_map([], share_row)?;
         rows.collect()
     }
     pub fn shares_by_reverse(&self, rs_id: &str) -> DbResult<Vec<Share>> {
         let c = self.c();
         let mut st = c.prepare(&format!(
-            "SELECT {SHARE_COLS} FROM shares WHERE reverse_share_id = ?1 AND completed = 1 ORDER BY created_at DESC"
+            "SELECT {SHARE_SELECT} FROM shares WHERE reverse_share_id = ?1 AND completed = 1 ORDER BY created_at DESC"
         ))?;
         let rows = st.query_map([rs_id], share_row)?;
         rows.collect()

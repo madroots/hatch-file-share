@@ -151,7 +151,7 @@ fn tools() -> Value {
         {
             "name": "add_file",
             "title": "Add file",
-            "description": "Add a file to a share that isn't completed yet (create_share with complete=false). Then call complete_share.",
+            "description": "Add a file to one of your shares. A finished share gets it right away; one made with create_share complete=false needs complete_share afterwards.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

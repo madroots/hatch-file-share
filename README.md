@@ -20,7 +20,7 @@ docker compose up -d
 2. Create the first account — it becomes the administrator.
 3. You land on **Admin → Settings & branding**: set the public address (your domain), the name,
    colour and limits. Changes are live as soon as you save.
-4. Go to **API keys**, create a key and paste the MCP config it shows into your agent.
+4. Go to **Agents**, create a key and paste the MCP config it shows into your agent.
 
 Files in S3-compatible storage instead (runs SeaweedFS, an open-source S3 server, next to the app):
 `docker compose -f docker-compose.s3.yml up -d`. Change the example secret (it appears
@@ -33,12 +33,16 @@ Other commands: `hatch create-admin USER EMAIL PASSWORD`, `hatch config-example`
 
 | Page | For | What it does |
 |---|---|---|
-| Upload | everyone signed in (or anyone, if anonymous shares are on) | drag & drop, resumable chunked upload, title, message, expiry, custom link, password, view limit, email recipients |
-| Share page `/s/<id>` | recipients | file list, open/download, "download all" zip, password prompt |
-| My shares | users | search, copy link, edit title/message/expiry/password/view limit, delete |
-| Upload links | users | links others use to send you files (uses, size, lifetime, simple page, email notice) |
-| API keys | users | create keys (read & write / read only / admin, optional expiry), copy once, ready-made MCP config and curl examples, revoke; profile and password |
-| Agent docs | everyone | MCP and curl set-up, the full agent guide |
+| Home | visitors | open a share link you were given, sign in |
+| Upload | everyone signed in (or anyone, if anonymous shares are on) | files upload as soon as you add them; title, message, expiry, password, view limit, email recipients, custom link; the link shows up front |
+| Share page `/s/<id>` | recipients | who sent it, previews (images, PDF, video, audio, text), download one or all |
+| Upload-link page `/u/<token>` | anyone with the link | send files to the link's owner, with your name and a note |
+| Shares → Sent | users | search, filter, sort; edit details, add or remove files, copy link, delete |
+| Shares → Received | users | files people sent through your upload links, with sender, note and a "new" marker |
+| Shares → Upload links | users | links others use to send you files (uses, size, lifetime, simple page, email notice) |
+| Agents | users | API keys (read & write / read only / admin, optional expiry; shown once with a ready-made MCP config), connection guide |
+| Profile | users | name, email, password (account menu, top right) |
+| For AI agents `/docs` | visitors | MCP and curl set-up, the full agent guide |
 | Admin → Overview | admins | shares, files, storage used, users, storage backend, version |
 | Admin → Users | admins | add (with a generated password), make/remove admin, set password, delete |
 | Admin → All shares | admins | every share including expired/unfinished, open, copy, delete |

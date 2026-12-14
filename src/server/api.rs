@@ -382,6 +382,8 @@ struct UpdateShare {
     max_views: Option<i64>,
     /// Who gets the link by email when the share is completed; only before that.
     recipients: Option<Vec<String>>,
+    /// Name or email of the person sending through an upload link.
+    sender: Option<String>,
 }
 
 async fn update_share(
@@ -395,6 +397,14 @@ async fn update_share(
     let mut share = shares::load_share(&state, &id)?;
     let (_, owner_key) = credentials(&headers, &q, &id);
     shares::can_manage(&caller, &share, owner_key.as_deref())?;
+    if share.reverse_share_id.is_some()
+        && shares::restricts_access(None, b.password.as_deref(), b.max_views, b.recipients.as_deref().unwrap_or_default())
+    {
+        return Err(shares::not_for_upload_links());
+    }
+    if let Some(s) = b.sender {
+        share.sender = s.trim().chars().take(200).collect();
+    }
     if let Some(n) = b.name {
         share.name = n.chars().take(200).collect();
     }
@@ -598,10 +608,17 @@ async fn download(
     let inline = q.get("download").is_some_and(|v| v == "false");
     let key = Storage::file_key(&id, &f.id);
     let size = f.size as u64;
+    // Anything that could run script (HTML, SVG, XML...) opens sandboxed. Types that can't stay
+    // unsandboxed, because browsers refuse to show a PDF inside a sandboxed page.
+    let inert = f.mime == "application/pdf"
+        || f.mime == "text/plain"
+        || ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"].contains(&f.mime.as_str())
+        || f.mime.starts_with("video/")
+        || f.mime.starts_with("audio/");
     let common = [
         (header::CONTENT_TYPE, f.mime.clone()),
         (header::CONTENT_DISPOSITION, content_disposition(&f.name, inline)),
-        (header::CONTENT_SECURITY_POLICY, "sandbox".to_string()),
+        (header::CONTENT_SECURITY_POLICY, if inert { "frame-ancestors 'self'" } else { "sandbox" }.to_string()),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
         (header::ACCEPT_RANGES, "bytes".to_string()),
         (header::ETAG, format!("\"{}\"", f.sha256)),
@@ -866,6 +883,7 @@ async fn get_reverse_share(St(state): St<State>, Path(token): Path<String>) -> A
         "simplified": rs.simplified,
         "public_access": rs.public_access,
         "owner": owner,
+        "notify": rs.notify,
     })))
 }
 

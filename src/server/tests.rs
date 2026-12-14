@@ -220,6 +220,80 @@ async fn draft_shares_take_options_until_completed() {
     assert_eq!(r.error(), "share_completed", "{}", r.text());
 }
 
+/// Files sent through an upload link belong to the link's owner; the sender can't lock them.
+#[tokio::test]
+async fn upload_link_files_belong_to_the_link_owner() {
+    let s = Server::new();
+    s.admin().await;
+    let r = s.json("POST", "/api/v1/auth/register", None, json!({ "username": "carol", "email": "carol@example.com", "password": "long-password-3" })).await;
+    let carol = r.json()["token"].as_str().unwrap().to_string();
+    let r = s.json("POST", "/api/v1/reverse-shares", Some(&carol), json!({ "name": "Send me the contract", "max_uses": 2 })).await;
+    let link = r.json()["token"].as_str().unwrap().to_string();
+
+    let file = json!([{ "name": "contract.pdf", "content": "signed" }]);
+    for locked in [json!({ "password": "x1234567" }), json!({ "max_views": 1 }), json!({ "id": "my-pick" })] {
+        let mut body = json!({ "reverse_share_token": link, "files": file });
+        body.as_object_mut().unwrap().extend(locked.as_object().unwrap().clone());
+        let r = s.json("POST", "/api/v1/shares", None, body).await;
+        assert_eq!(r.error(), "not_allowed", "{}", r.text());
+    }
+
+    let r = s.json("POST", "/api/v1/shares", None, json!({ "reverse_share_token": link, "sender": "ana@client.com", "files": file })).await;
+    assert!(r.status.is_success(), "{}", r.text());
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let owner_key = r.json()["owner_key"].as_str().unwrap().to_string();
+    let url = format!("/api/v1/shares/{id}");
+
+    // The sender can neither lock it afterwards nor slip files into it.
+    let r = s.send("PATCH", &url, None, &[("content-type", "application/json"), ("x-owner-key", &owner_key)], r#"{"password":"x1234567"}"#).await;
+    assert_eq!(r.error(), "not_allowed", "{}", r.text());
+    let r = s.send("PUT", &format!("{url}/files?name=extra.txt&offset=0&final=true"), None, &[("x-owner-key", &owner_key)], "x").await;
+    assert_eq!(r.error(), "share_completed", "{}", r.text());
+
+    // carol is a regular user, not an admin, and still opens and deletes what she received.
+    let r = s.get(&url, Some(&carol)).await;
+    assert_eq!((r.status, r.json()["sender"].as_str()), (StatusCode::OK, Some("ana@client.com")), "{}", r.text());
+    assert_eq!(s.send("DELETE", &url, Some(&carol), &[], Body::empty()).await.status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn finished_shares_gain_and_lose_files_but_keep_one() {
+    let s = Server::new();
+    let admin = s.admin().await;
+    let r = s
+        .json("POST", "/api/v1/shares", Some(&admin), json!({ "files": [{ "name": "a.txt", "content": "a" }, { "name": "b.txt", "content": "b" }] }))
+        .await;
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let url = format!("/api/v1/shares/{id}");
+
+    let r = s.send("PUT", &format!("{url}/files?name=c.txt&offset=0&final=true"), Some(&admin), &[], "c").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let names = |v: Value| -> Vec<String> { v["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect() };
+    let share = s.get(&url, None).await.json();
+    assert_eq!((share["completed"].as_bool(), names(share.clone())), (Some(true), vec!["a.txt".into(), "b.txt".into(), "c.txt".into()]));
+
+    let ids: Vec<String> = share["files"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap().to_string()).collect();
+    for f in &ids[..2] {
+        assert_eq!(s.send("DELETE", &format!("{url}/files/{f}"), Some(&admin), &[], Body::empty()).await.status, StatusCode::NO_CONTENT);
+    }
+    let r = s.send("DELETE", &format!("{url}/files/{}", ids[2]), Some(&admin), &[], Body::empty()).await;
+    assert_eq!(r.error(), "share_empty", "{}", r.text());
+    assert_eq!(names(s.get(&url, None).await.json()), vec!["c.txt".to_string()]);
+}
+
+#[tokio::test]
+async fn shares_made_by_agents_name_the_key() {
+    let s = Server::new();
+    let admin = s.admin().await;
+    let r = s.json("POST", "/api/v1/me/keys", Some(&admin), json!({ "name": "Research agent", "scopes": ["read", "write"] })).await;
+    let key = r.json()["key"].as_str().unwrap().to_string();
+    let r = s.send("PUT", "/api/v1/upload/notes.md", Some(&key), &[], "# hi").await;
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(s.get(&format!("/api/v1/shares/{id}"), Some(&admin)).await.json()["created_via"], "Research agent");
+    let r = s.json("POST", "/api/v1/shares", Some(&admin), json!({ "files": [{ "name": "a.txt", "content": "a" }] })).await;
+    assert_eq!(r.json()["created_via"], "");
+}
+
 #[tokio::test]
 async fn agent_uploads_with_one_request_and_reads_text_in_slices() {
     let s = Server::new();

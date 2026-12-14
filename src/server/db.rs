@@ -513,7 +513,8 @@ impl Db {
     }
     pub fn totals(&self) -> DbResult<(i64, i64, i64, i64)> {
         let c = self.c();
-        let shares: i64 = c.query_row("SELECT COUNT(*) FROM shares WHERE completed = 1", [], |r| r.get(0))?;
+        // Every share, unfinished drafts included: the admin list shows them too, so the counts agree.
+        let shares: i64 = c.query_row("SELECT COUNT(*) FROM shares", [], |r| r.get(0))?;
         let files: i64 = c.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))?;
         let bytes: i64 = c.query_row("SELECT COALESCE(SUM(size),0) FROM files", [], |r| r.get(0))?;
         let users: i64 = c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;

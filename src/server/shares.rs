@@ -517,12 +517,18 @@ impl Drop for Building {
     }
 }
 
+/// When each share's last zip build failed, so a retry can't restart a failing build back to back.
+static ZIP_FAILED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> = std::sync::LazyLock::new(Default::default);
+const ZIP_RETRY_COOLDOWN_SECS: i64 = 60;
+
 fn spawn_zip(state: &State, id: &str) {
     let st = state.clone();
     let building = Building::start(id);
     tokio::spawn(async move {
+        ZIP_FAILED.lock().unwrap_or_else(|e| e.into_inner()).remove(&building.0);
         if let Err(e) = build_zip(&st, &building.0).await {
             tracing::warn!("zip for {} failed: {e:#}", building.0);
+            ZIP_FAILED.lock().unwrap_or_else(|e| e.into_inner()).insert(building.0.clone(), util::now());
         }
     });
 }
@@ -538,6 +544,12 @@ pub fn retry_zip(state: &State, share: &Share) -> ApiResult<()> {
     }
     if share.zip_ready || ZIP_BUILDS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&share.id) {
         return Ok(());
+    }
+    if let Some(at) = ZIP_FAILED.lock().unwrap_or_else(|e| e.into_inner()).get(&share.id) {
+        let wait = at + ZIP_RETRY_COOLDOWN_SECS - util::now();
+        if wait > 0 {
+            return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "zip_cooldown", format!("The last try failed just now. Try again in {wait} seconds.")));
+        }
     }
     spawn_zip(state, &share.id);
     Ok(())

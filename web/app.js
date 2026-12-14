@@ -40,6 +40,8 @@ function ext(name) {
 }
 function initial(name) { return h(([...String(name || "?").trim()][0] || "?").toUpperCase()); }
 function plural(n, word) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
+/** Replacing a button's text between mousedown and mouseup cancels the click, so only real changes are written. */
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
 
 const KIND_BY_EXT = {
   pdf: "PDF document", xlsx: "Excel spreadsheet", xls: "Excel spreadsheet", ods: "Spreadsheet", numbers: "Spreadsheet",
@@ -605,29 +607,37 @@ function uploadPage(app) {
   const optVal = (k, id) => (optOn(k) ? $(id).value.trim() : "");
   const U = uploader({ customId: () => optVal("id", "#o-id"), alive: () => card.isConnected, changed: () => draw() });
 
+  // Built once: leaving a field fires `change` between a button's mousedown and mouseup, and a
+  // button re-created at that moment never receives the click.
+  $("#side").innerHTML = `<div class="eyebrow">Your link</div><div id="side-link"></div><div id="side-status"></div>
+    <ul class="facts" id="side-facts"></ul><button class="btn big block" id="go" disabled></button><div class="muted small center hint-line" id="side-hint"></div>`;
+  let shownLink;
   const drawSide = () => {
     const st = U.stats(), status = uploadStatus(U);
     const exp = $("#o-exp").value, pw = optVal("pw", "#o-pw"), views = Number(optVal("views", "#o-views")) || 0, rcpt = optVal("rcpt", "#o-rcpt");
-    const link = U.share && U.share.url;
-    $("#side").innerHTML = `
-      <div class="eyebrow">Your link</div>
-      ${link ? `<div class="linkline"><span class="mono">${h(link.replace(/^https?:\/\//, ""))}</span>
-                 <button class="btn ghost small" data-copy="${h(link)}" data-copy-msg="Link copied. It works once you create the share.">Copy</button></div>
-               <div class="muted small">Works for recipients once you create the share</div>`
-             : `<div class="linkline muted">Appears when you add files</div>`}
-      ${st.count ? `<div class="spread status-line"><b class="${status.bad ? "bad-text" : ""}">${h(status.text)}</b><span class="muted small">${h(status.left)}</span></div>
-        <div class="progress"><div style="width:${status.pct}%"></div></div>` : ""}
-      <ul class="facts">
-        <li>${pw ? "🔒 Password protected" : "Anyone with the link"}</li>
-        <li>${exp === "never" ? "Never expires" : "Expires " + fmtDate(expiryTs(exp))}</li>
-        <li>${views ? `Stops after ${plural(views, "view")}` : "Unlimited views"}</li>
-        ${rcpt ? `<li>✉ Emailed to ${h(rcpt)}</li>` : ""}
-      </ul>
-      <button class="btn big block" id="go" ${!st.count || st.bytes > i["shares.max_size"] || U.finishing ? "disabled" : ""}>${h(goLabel)}</button>
-      <div class="muted small center hint-line">${st.bytes > i["shares.max_size"] ? `<span class="bad-text">Over the ${size(i["shares.max_size"])} limit</span>`
-        : st.count && st.done < st.count ? "Click any time; we finish uploading first" : `Up to ${size(i["shares.max_size"])} per share`}</div>`;
-    bindCopy($("#side"));
-    $("#go").onclick = finish;
+    const link = (U.share && U.share.url) || "";
+    if (link !== shownLink) {
+      shownLink = link;
+      $("#side-link").innerHTML = link
+        ? `<div class="linkline"><span class="mono">${h(link.replace(/^https?:\/\//, ""))}</span>
+             <button class="btn ghost small" data-copy="${h(link)}" data-copy-msg="Link copied. It works once you create the share.">Copy</button></div>
+           <div class="muted small">Works for recipients once you create the share</div>`
+        : `<div class="linkline muted">Appears when you add files</div>`;
+      bindCopy($("#side-link"));
+    }
+    $("#side-status").innerHTML = st.count
+      ? `<div class="spread status-line"><b class="${status.bad ? "bad-text" : ""}">${h(status.text)}</b><span class="muted small">${h(status.left)}</span></div>
+         <div class="progress"><div style="width:${status.pct}%"></div></div>` : "";
+    $("#side-facts").innerHTML = `
+      <li>${pw ? "🔒 Password protected" : "Anyone with the link"}</li>
+      <li>${exp === "never" ? "Never expires" : "Expires " + fmtDate(expiryTs(exp))}</li>
+      <li>${views ? `Stops after ${plural(views, "view")}` : "Unlimited views"}</li>
+      ${rcpt ? `<li>✉ Emailed to ${h(rcpt)}</li>` : ""}`;
+    const go = $("#go");
+    setText(go, goLabel);
+    go.disabled = !st.count || st.bytes > i["shares.max_size"] || U.finishing;
+    $("#side-hint").innerHTML = st.bytes > i["shares.max_size"] ? `<span class="bad-text">Over the ${size(i["shares.max_size"])} limit</span>`
+      : st.count && st.done < st.count ? "Click any time; we finish uploading first" : `Up to ${size(i["shares.max_size"])} per share`;
   };
   const draw = () => {
     if (!card.isConnected) return;
@@ -651,12 +661,14 @@ function uploadPage(app) {
   }));
   card.addEventListener("input", drawSide);
   card.addEventListener("change", drawSide);
+  $("#go").onclick = () => finish();
   $("#o-id").onchange = () => { if (!U.share && U.files.some((f) => f.status === "queued")) U.start(); };
   bindDrop(card, "", U.add);
 
   const finish = async () => {
     goLabel = "Finishing upload…";
     drawSide();
+    $("#go").disabled = true;
     const patch = { name: $("#o-name").value.trim(), description: $("#o-desc").value.trim(), expiration: $("#o-exp").value };
     const pw = optVal("pw", "#o-pw"), views = Number(optVal("views", "#o-views")), rcpt = optVal("rcpt", "#o-rcpt");
     if (optOn("pw") && !pw) { toast("Enter a password, or turn the password option off", "bad"); goLabel = "Create share"; return drawSide(); }
@@ -728,7 +740,7 @@ async function reverseUploadPage(app, token) {
     const st = U.stats(), status = uploadStatus(U);
     $("#up-status").innerHTML = st.count ? `<b class="${status.bad ? "bad-text" : ""}">${h(status.text)}</b><span class="muted small">${h(status.left)}</span>` : "";
     const go = $("#go");
-    go.textContent = goLabel;
+    setText(go, goLabel);
     go.disabled = !st.count || st.bytes > info.max_share_size || U.finishing;
   };
   bindDrop(card, "", U.add);
@@ -1521,7 +1533,7 @@ async function adminSettings(app) {
   const changes = {};
   const markDirty = () => {
     const n = Object.keys(changes).length;
-    $("#save").textContent = n ? `Save ${n} change${n > 1 ? "s" : ""}` : "Save changes";
+    setText($("#save"), n ? `Save ${n} change${n > 1 ? "s" : ""}` : "Save changes");
     $("#savebar").hidden = !n;
     $("#savebar-n").textContent = `${n} unsaved change${n === 1 ? "" : "s"}`;
     $$(".setting").forEach((row) => { const d = $(".dirty", row); if (d) d.hidden = !(row.dataset.row in changes); });

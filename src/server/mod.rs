@@ -3,6 +3,7 @@
 pub mod api;
 pub mod db;
 pub mod docs;
+pub mod import;
 pub mod mail;
 pub mod mcp;
 pub mod scan;

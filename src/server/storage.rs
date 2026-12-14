@@ -24,6 +24,34 @@ fn non_empty(v: String) -> Option<String> {
     (!t.is_empty()).then_some(t)
 }
 
+/// In virtual-hosted style the S3 client sends requests to the endpoint as given, so a provider
+/// endpoint such as `https://s3.eu-central-2.wasabisys.com` needs the bucket in front of the host.
+fn virtual_hosted_endpoint(endpoint: &str, bucket: &str, path_style: bool) -> String {
+    let endpoint = endpoint.trim_end_matches('/');
+    let Some((scheme, host)) = endpoint.split_once("://") else { return endpoint.to_string() };
+    if path_style || host.starts_with(&format!("{bucket}.")) {
+        endpoint.to_string()
+    } else {
+        format!("{scheme}://{bucket}.{host}")
+    }
+}
+
+/// The client's default 30-second limit covers the whole response body, which cut every download
+/// that a recipient took longer than that to receive. Downloads stream at the recipient's pace, so
+/// only connecting is time-limited.
+fn client_options() -> object_store::ClientOptions {
+    object_store::ClientOptions::new().with_timeout_disabled().with_connect_timeout(std::time::Duration::from_secs(10))
+}
+
+#[cfg(test)]
+#[test]
+fn provider_endpoints_get_the_bucket_unless_path_style() {
+    let e = "https://s3.eu-central-2.wasabisys.com/";
+    assert_eq!(virtual_hosted_endpoint(e, "files", false), "https://files.s3.eu-central-2.wasabisys.com");
+    assert_eq!(virtual_hosted_endpoint("https://files.s3.wasabisys.com", "files", false), "https://files.s3.wasabisys.com");
+    assert_eq!(virtual_hosted_endpoint("http://minio:9000", "files", true), "http://minio:9000");
+}
+
 impl Storage {
     pub fn from_config(cfg: &BootConfig, data_dir: &Path) -> anyhow::Result<Self> {
         let kind = cfg.get("storage.backend").trim().to_lowercase();
@@ -41,13 +69,14 @@ impl Storage {
             }
             "s3" | "minio" | "r2" | "b2" | "wasabi" | "spaces" => {
                 let bucket = bucket.context("storage.bucket (APP_STORAGE_BUCKET) is required for s3")?;
-                let mut b = object_store::aws::AmazonS3Builder::from_env().with_bucket_name(&bucket);
+                let mut b = object_store::aws::AmazonS3Builder::from_env().with_bucket_name(&bucket).with_client_options(client_options());
                 if let Some(r) = non_empty(cfg.get("storage.region")) {
                     b = b.with_region(r);
                 }
                 let endpoint = non_empty(cfg.get("storage.endpoint"));
+                let path_style = cfg.get("storage.path_style") == "true" || kind == "minio";
                 if let Some(e) = &endpoint {
-                    b = b.with_endpoint(e);
+                    b = b.with_endpoint(virtual_hosted_endpoint(e, &bucket, path_style));
                 }
                 if let Some(k) = non_empty(cfg.get("storage.access_key")) {
                     b = b.with_access_key_id(k);
@@ -55,7 +84,6 @@ impl Storage {
                 if let Some(s) = non_empty(cfg.get("storage.secret_key")) {
                     b = b.with_secret_access_key(s);
                 }
-                let path_style = cfg.get("storage.path_style") == "true" || kind == "minio";
                 b = b.with_virtual_hosted_style_request(!path_style);
                 if cfg.get("storage.allow_http") == "true" {
                     b = b.with_allow_http(true);
@@ -66,7 +94,7 @@ impl Storage {
             }
             "gcs" | "google" => {
                 let bucket = bucket.context("storage.bucket is required for gcs")?;
-                let mut b = object_store::gcp::GoogleCloudStorageBuilder::from_env().with_bucket_name(&bucket);
+                let mut b = object_store::gcp::GoogleCloudStorageBuilder::from_env().with_bucket_name(&bucket).with_client_options(client_options());
                 if let Some(sa) = non_empty(cfg.get("storage.gcs_service_account")) {
                     b = b.with_service_account_path(sa);
                 }
@@ -74,7 +102,7 @@ impl Storage {
             }
             "azure" => {
                 let container = bucket.context("storage.bucket (the container) is required for azure")?;
-                let mut b = object_store::azure::MicrosoftAzureBuilder::from_env().with_container_name(&container);
+                let mut b = object_store::azure::MicrosoftAzureBuilder::from_env().with_container_name(&container).with_client_options(client_options());
                 if let Some(a) = non_empty(cfg.get("storage.azure_account")) {
                     b = b.with_account(a);
                 }

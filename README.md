@@ -46,6 +46,8 @@ cargo build --release
 ```
 </details>
 
+Coming from Pingvin Share? `hatch import-pingvin` brings over users, shares and files, and old links keep working ([how](docs/reference.md#moving-from-pingvin-share)).
+
 ## Connect an agent
 
 Create a key under **Agents** and give your MCP client (Claude, Cursor, VS Code…) this config:

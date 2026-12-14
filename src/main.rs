@@ -18,6 +18,9 @@ fn usage() -> &'static str {
                                 Run the server: web app, REST API and MCP for agents
   hatch create-admin USER EMAIL PASSWORD [--config FILE] [--data DIR]
                                 Add an admin account from the command line
+  hatch import-pingvin DIR [--skip-user EMAIL]... [--config FILE] [--data DIR]
+                                Copy users, upload links, shares and files from a Pingvin
+                                Share data folder (the one holding pingvin-share.db)
   hatch config-example          Print a config file with every option
   hatch version | help
 
@@ -76,6 +79,29 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             };
             state.db.insert_user(&u)?;
             println!("Admin '{user}' created.");
+            Ok(())
+        }
+        "import-pingvin" => {
+            let Some(dir) = args.get(1).filter(|a| !a.starts_with("--")) else {
+                anyhow::bail!("import-pingvin needs the Pingvin data folder (the one holding pingvin-share.db)");
+            };
+            let skip: Vec<String> = args.windows(2).filter(|w| w[0] == "--skip-user").map(|w| w[1].clone()).collect();
+            init_logging();
+            let boot = load_config(args)?;
+            let data_dir = server::default_data_dir(&boot);
+            let state = Arc::new(server::AppState::new(boot, data_dir)?);
+            let rt = tokio::runtime::Runtime::new()?;
+            let report = rt.block_on(async {
+                state.storage.self_test().await?;
+                server::import::import_pingvin(&state, std::path::Path::new(dir), &skip).await
+            })?;
+            for n in &report.notes {
+                println!("note: {n}");
+            }
+            println!(
+                "Imported {} user(s), {} upload link(s), {} share(s), {} file(s) ({}).",
+                report.users, report.upload_links, report.shares, report.files, util::human_size(report.bytes)
+            );
             Ok(())
         }
         "config-example" => {

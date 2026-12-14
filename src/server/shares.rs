@@ -650,7 +650,7 @@ pub async fn reopen_share(state: &State, id: &str) -> ApiResult<Share> {
     Ok(share)
 }
 
-async fn build_zip(state: &State, share_id: &str) -> anyhow::Result<()> {
+pub(crate) async fn build_zip(state: &State, share_id: &str) -> anyhow::Result<()> {
     let files = state.db.files(share_id)?;
     let zipped: Vec<String> = files.iter().map(|f| f.id.clone()).collect();
     let unchanged = || -> anyhow::Result<bool> { Ok(state.db.files(share_id)?.iter().map(|f| &f.id).eq(zipped.iter())) };

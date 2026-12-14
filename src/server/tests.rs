@@ -9,6 +9,7 @@ use tower::ServiceExt;
 
 struct Server {
     app: axum::Router,
+    state: State,
     dir: PathBuf,
 }
 
@@ -20,6 +21,7 @@ impl Drop for Server {
 
 struct Reply {
     status: StatusCode,
+    location: String,
     body: bytes::Bytes,
 }
 
@@ -45,7 +47,7 @@ impl Server {
         };
         boot.set("storage.backend", "memory");
         let state = Arc::new(AppState::new(boot, dir.clone()).expect("server state"));
-        Self { app: router(state), dir }
+        Self { app: router(state.clone()), state, dir }
     }
 
     async fn send(&self, method: &str, path: &str, auth: Option<&str>, headers: &[(&str, &str)], body: impl Into<Body>) -> Reply {
@@ -58,8 +60,9 @@ impl Server {
         }
         let res = self.app.clone().oneshot(req.body(body.into()).unwrap()).await.unwrap();
         let status = res.status();
+        let location = res.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or_default().to_string();
         let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
-        Reply { status, body }
+        Reply { status, location, body }
     }
 
     async fn json(&self, method: &str, path: &str, auth: Option<&str>, body: Value) -> Reply {
@@ -470,6 +473,78 @@ fn older_databases_gain_display_names() {
     assert_eq!(db.user("u1").unwrap().unwrap().shown_name(), "Old Timer");
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn pingvin_import_keeps_logins_links_and_share_passwords() {
+    let s = Server::new();
+    let src = s.dir.join("pingvin");
+    std::fs::create_dir_all(src.join("uploads/shares/team_docs")).unwrap();
+    std::fs::write(src.join("uploads/shares/team_docs/f1"), "first").unwrap();
+    std::fs::write(src.join("uploads/shares/team_docs/f2"), "second").unwrap();
+    // Pingvin hashes with node-argon2's defaults, which differ from ours: argon2id m=65536 t=3 p=4.
+    let pingvin_hash = |pw: &str| {
+        use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
+        let params = argon2::Params::new(65536, 3, 4, None).unwrap();
+        argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+            .hash_password(pw.as_bytes(), &SaltString::generate(&mut OsRng))
+            .unwrap()
+            .to_string()
+    };
+    let db = rusqlite::Connection::open(src.join("pingvin-share.db")).unwrap();
+    db.execute_batch(import::pingvin_schema()).unwrap();
+    db.execute(
+        "INSERT INTO User(id, createdAt, updatedAt, username, email, password, isAdmin) VALUES
+           ('u1', 1700000000000, 0, 'olduser', 'old@example.com', ?1, 0), ('u2', 1766000000000, 0, 'spam', 'spam@example.in', ?1, 0)",
+        [pingvin_hash("pingvin-pass-1")],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO Share(id, createdAt, name, uploadLocked, views, expiration, creatorId) VALUES
+           ('team_docs', 1700000000000, 'Team docs', 1, 7, 0, 'u1'), ('gone_share', 1700000000000, NULL, 1, 0, 0, NULL),
+           ('spam_share', 1766000000000, NULL, 1, 0, 0, 'u2')",
+        [],
+    )
+    .unwrap();
+    db.execute("INSERT INTO ShareSecurity(id, createdAt, password, shareId) VALUES ('x1', 0, ?1, 'team_docs')", [pingvin_hash("share-pass")]).unwrap();
+    db.execute_batch(
+        "INSERT INTO File(id, createdAt, name, size, shareId) VALUES
+           ('f1', 1700000000000, 'a.txt', '5', 'team_docs'), ('f2', 1700000000001, 'b.txt', '6', 'team_docs'),
+           ('f3', 1700000000000, 'lost.bin', '9', 'gone_share'), ('f4', 1766000000000, 'spam.exe', '9', 'spam_share');",
+    )
+    .unwrap();
+    drop(db);
+
+    let skip = ["Spam@example.in".to_string()];
+    let report = import::import_pingvin(&s.state, &src, &skip).await.unwrap();
+    assert_eq!((report.users, report.shares, report.files), (1, 1, 2), "{report:?}");
+    assert!(report.notes.iter().any(|n| n.contains("gone_share")), "{report:?}");
+    // A second run only fills gaps.
+    let again = import::import_pingvin(&s.state, &src, &skip).await.unwrap();
+    assert_eq!((again.users, again.shares, again.files), (0, 0, 0), "{again:?}");
+
+    let login = |who: &'static str, pw: &'static str| s.json("POST", "/api/v1/auth/login", None, json!({ "login": who, "password": pw }));
+    assert_eq!(login("olduser", "pingvin-pass-1").await.status, StatusCode::OK);
+    assert!(login("olduser", "wrong-password").await.status.is_client_error());
+    assert!(login("spam", "pingvin-pass-1").await.status.is_client_error());
+
+    // Old share and file links lead to the same share; its password still guards it.
+    let r = s.get("/share/team_docs", None).await;
+    assert_eq!((r.status, r.location.as_str()), (StatusCode::PERMANENT_REDIRECT, "/s/team_docs"));
+    let r = s.get("/api/shares/team_docs/files/f1?download=true", None).await;
+    assert_eq!((r.status, r.location.as_str()), (StatusCode::PERMANENT_REDIRECT, "/api/v1/shares/team_docs/files/f1"));
+    assert!(s.get("/api/v1/shares/team_docs/files/f1", None).await.status.is_client_error());
+    assert!(s.json("POST", "/api/v1/shares/team_docs/token", None, json!({ "password": "nope" })).await.status.is_client_error());
+    let r = s.json("POST", "/api/v1/shares/team_docs/token", None, json!({ "password": "share-pass" })).await;
+    let token = r.json()["token"].as_str().unwrap().to_string();
+    let r = s.send("GET", "/api/v1/shares/team_docs/files/f1", None, &[("x-share-token", &token)], Body::empty()).await;
+    assert_eq!((r.status, r.text().as_str()), (StatusCode::OK, "first"));
+    let r = s.send("GET", "/api/v1/shares/team_docs", None, &[("x-share-token", &token)], Body::empty()).await;
+    assert!(r.json()["views"].as_i64().is_some_and(|v| v >= 7), "{}", r.text());
+
+    assert_eq!(s.get("/api/v1/shares/gone_share", None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(s.get("/api/v1/shares/spam_share", None).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(s.get("/share/..%2Fadmin", None).await.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

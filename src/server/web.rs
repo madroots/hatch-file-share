@@ -5,7 +5,8 @@ use super::{docs, State};
 use axum::{
     extract::State as St,
     http::header,
-    response::{Html, IntoResponse, Response},
+    extract::{Path, RawQuery},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::get,
     Json, Router,
 };
@@ -40,7 +41,10 @@ pub fn routes() -> Router<State> {
         .route("/favicon.svg", get(favicon))
         .route("/llms.txt", get(llms))
         .route("/api/v1/openapi.json", get(openapi))
-        .route("/openapi.json", get(openapi));
+        .route("/openapi.json", get(openapi))
+        // Links handed out by Pingvin Share, for servers that imported its shares.
+        .route("/share/{id}", get(pingvin_share))
+        .route("/api/shares/{id}/files/{file}", get(pingvin_download));
     for p in ["/", "/signin", "/signup", "/setup", "/upload", "/shares", "/links", "/docs", "/account", "/account/keys", "/admin", "/admin/users", "/admin/shares", "/admin/settings", "/s/{id}", "/u/{token}"] {
         r = r.route(p, get(index));
     }
@@ -56,6 +60,28 @@ async fn font(axum::extract::Path(name): axum::extract::Path<String>) -> Respons
             .into_response(),
         None => super::ApiError::not_found("No such font").into_response(),
     }
+}
+
+/// Pingvin share ids and file ids are letters, digits, `-` and `_`; anything else is not one of its links.
+fn pingvin_id(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+async fn pingvin_share(Path(id): Path<String>) -> Response {
+    if !pingvin_id(&id) {
+        return super::ApiError::not_found("Share not found").into_response();
+    }
+    Redirect::permanent(&format!("/s/{id}")).into_response()
+}
+
+async fn pingvin_download(Path((id, file)): Path<(String, String)>, RawQuery(q): RawQuery) -> Response {
+    if !pingvin_id(&id) || !pingvin_id(&file) {
+        return super::ApiError::not_found("File not found").into_response();
+    }
+    let to = if file == "zip" { format!("/api/v1/shares/{id}/zip") } else { format!("/api/v1/shares/{id}/files/{file}") };
+    // Pingvin's `?download=false` shows a file inline, like ours; anything else downloads.
+    let inline = q.is_some_and(|q| q.split('&').any(|p| p == "download=false"));
+    Redirect::permanent(&if inline { format!("{to}?download=false") } else { to }).into_response()
 }
 
 async fn fallback(st: St<State>, uri: axum::http::Uri) -> Response {

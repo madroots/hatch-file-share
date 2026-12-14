@@ -77,6 +77,22 @@ image name in the compose files.
 `APP_STORAGE_PREFIX=some/folder` keeps files under a folder inside the bucket. The server checks
 the storage at start-up and logs a clear error if it can't write.
 
+## Moving from Pingvin Share
+
+Stop Pingvin, then point the importer at its data folder (the one holding `pingvin-share.db`),
+with Hatch's storage set up the way it will run:
+
+```sh
+hatch import-pingvin /path/to/pingvin/data [--skip-user spam@example.com]
+# in Docker: mount the folder read-only, e.g. -v ./pingvin/data:/pingvin:ro ... import-pingvin /pingvin
+```
+
+Users keep their passwords, shares keep their ids, passwords, view limits and view counts, and old
+links (`/s/<id>`, `/share/<id>`, `/api/shares/<id>/files/<file>`) keep working. Shares that have
+expired, or whose files are no longer on disk, are left out and listed. Running it again only adds
+what is still missing. Settings (name, mail, limits) are not copied: set them in
+**Admin → Settings & branding**.
+
 ## For AI agents
 
 1. Sign in, open **API keys**, create a key (copy it — it's shown once).

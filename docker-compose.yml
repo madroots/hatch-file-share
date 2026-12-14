@@ -1,0 +1,24 @@
+# Simplest deployment: files on a Docker volume.
+#   docker compose up -d     ->  http://localhost:3210
+services:
+  app:
+    build: .
+    image: hatch:latest
+    restart: unless-stopped
+    ports:
+      - "3210:3210"
+    volumes:
+      - data:/data
+    environment:
+      # The address people and agents use (put your domain here behind a proxy).
+      APP_SERVER_PUBLIC_URL: "http://localhost:3210"
+      # White-label (can also be changed later in the web app: Admin -> Settings):
+      # APP_BRAND_NAME: "Acme Files"
+      # APP_BRAND_TAGLINE: "Secure file drops for Acme and its agents"
+      # APP_BRAND_LOGO_TEXT: "AF"
+      # APP_BRAND_ACCENT: "#0EA5E9"
+      # APP_SHARES_ALLOW_REGISTRATION: "false"
+      # APP_SHARES_MAX_SIZE: "5GB"
+
+volumes:
+  data:

@@ -1,0 +1,65 @@
+# Files in S3-compatible storage. This example runs SeaweedFS (an open-source
+# S3-compatible server) next to the app; for AWS S3, Cloudflare R2, Backblaze B2,
+# Wasabi, DigitalOcean Spaces, MinIO or Garage, delete the s3 services and fill
+# in your provider's values (see README).
+#   docker compose -f docker-compose.s3.yml up -d   ->  http://localhost:3210
+services:
+  app:
+    build: .
+    image: hatch:latest
+    restart: unless-stopped
+    depends_on:
+      bucket-setup:
+        condition: service_completed_successfully
+    ports:
+      - "3210:3210"
+    volumes:
+      - data:/data          # database only; file contents live in the bucket
+    environment:
+      APP_SERVER_PUBLIC_URL: "http://localhost:3210"
+      APP_STORAGE_BACKEND: "s3"
+      APP_STORAGE_BUCKET: "shares"
+      APP_STORAGE_ENDPOINT: "http://s3:8333"
+      APP_STORAGE_REGION: "us-east-1"
+      APP_STORAGE_ACCESS_KEY: "hatch"
+      APP_STORAGE_SECRET_KEY: "change-me-please"   # must match the s3-credentials below
+      APP_STORAGE_PATH_STYLE: "true"
+      APP_STORAGE_ALLOW_HTTP: "true"
+
+  s3:
+    image: chrislusf/seaweedfs:latest
+    command: server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    restart: unless-stopped
+    volumes:
+      - s3data:/data
+    configs:
+      - source: s3-credentials
+        target: /etc/seaweedfs/s3.json
+        mode: 0444
+
+  bucket-setup:
+    image: amazon/aws-cli:latest
+    depends_on: [s3]
+    environment:
+      AWS_ACCESS_KEY_ID: "hatch"
+      AWS_SECRET_ACCESS_KEY: "change-me-please"
+      AWS_DEFAULT_REGION: "us-east-1"
+    entrypoint: ["sh", "-c"]
+    command:
+      - >
+        for i in $$(seq 1 60); do
+          aws --endpoint-url http://s3:8333 s3api head-bucket --bucket shares 2>/dev/null && exit 0;
+          aws --endpoint-url http://s3:8333 s3api create-bucket --bucket shares 2>/dev/null && exit 0;
+          sleep 2;
+        done; exit 1
+
+configs:
+  s3-credentials:
+    content: |
+      {"identities": [{"name": "hatch",
+        "credentials": [{"accessKey": "hatch", "secretKey": "change-me-please"}],
+        "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}
+
+volumes:
+  data:
+  s3data:

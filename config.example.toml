@@ -1,0 +1,120 @@
+# Configuration file. Every option can also be set with an environment variable:
+# the key in capitals with dots as underscores and APP_ in front,
+# e.g. brand.name -> APP_BRAND_NAME, storage.backend -> APP_STORAGE_BACKEND.
+# Options marked (web) can later be changed by an admin in the web app (Admin -> Settings).
+
+[brand]
+# Product name (web). Shown in the title, web pages, emails and agent docs.
+# name = "Hatch"
+# Tagline (web). One line under the name on the home page.
+# tagline = "File sharing for people and AI agents"
+# Logo letters (web). One or two letters drawn in the logo badge. Empty: the product name's initials.
+# logo_text = ""
+# Accent colour (web). Hex colour used for buttons and highlights.
+# accent = "#7C5CFF"
+# Footer text (web). Optional line at the bottom of web pages.
+# footer = ""
+# Support / legal link (web). Optional link shown in the footer (imprint, privacy, help).
+# support_url = ""
+# Show home page (web). When off, visitors to / go straight to sign in.
+# show_home_page = true
+
+[server]
+# Public address (web). The address people and agents use to reach this server; used in share links.
+# public_url = "http://localhost:3210"
+
+[session]
+# Sign-in lasts (days) (web). How long a browser sign-in stays valid.
+# days = 30
+
+[shares]
+# Allow sign-up (web). Anyone can create an account.
+# allow_registration = true
+# Allow anonymous shares (web). People without an account can create shares.
+# allow_anonymous = false
+# Default expiration (web). Used when a share does not say (e.g. 1h, 7d, 3mo, never).
+# default_expiration = "7d"
+# Longest expiration (web). Upper limit for expirations (e.g. 30d); 0 means no limit and allows 'never'.
+# max_expiration = "0"
+# Share link length (web). Characters in generated share ids.
+# id_length = 8
+# Max share size (bytes) (web). Total size allowed per share.
+# max_size = 1000000000
+# Upload chunk size (bytes) (web). Clients split big files into chunks of this size.
+# chunk_size = 10000000
+# Offer 'download all' zip (web). Builds a zip of every share with more than one file.
+# zip_enabled = true
+# Zip compression (0-9) (web). Higher is smaller but slower.
+# zip_level = 6
+# Max text read per call (bytes) (web). Largest slice agents can read from a file in one request.
+# text_preview_limit = 200000
+
+[email]
+# Email share recipients (web). Lets uploaders add email addresses that receive the link.
+# recipients_enabled = false
+# Recipient subject (web). 
+# recipients_subject = "Files shared with you"
+# Recipient message (web). Placeholders: {creator} {shareUrl} {expires} {desc} {appName}
+# recipients_message = "Hi!\n\n{creator} shared files with you: {shareUrl}\n\nThe share expires {expires}.\n\n{desc}\n\nSent with {appName}"
+# Upload link subject (web). 
+# reverse_subject = "Someone used your upload link"
+# Upload link message (web). Placeholders: {shareUrl} {appName}
+# reverse_message = "Hi!\n\nA share was just created with your upload link: {shareUrl}\n\nSent with {appName}"
+
+[smtp]
+# Send email (web). Turn on outgoing email (SMTP).
+# enabled = false
+# SMTP host (web). 
+# host = ""
+# SMTP port (web). 
+# port = 587
+# SMTP security (web). starttls, tls or none
+# security = "starttls"
+# SMTP user (web). 
+# username = ""
+# SMTP password (web). 
+# password = ""
+# From address (web). e.g. Files <files@example.com>
+# from = ""
+
+[scan]
+# Virus scan with ClamAV (web). Scans every completed share; infected shares are removed.
+# enabled = false
+# ClamAV address (web). host:port of a clamd daemon.
+# clamd = "127.0.0.1:3310"
+
+[server]
+# Listen address. Where the server listens.
+# bind = "0.0.0.0:3210"
+# Data folder. Database and temporary uploads. Default: ./data next to where the server starts.
+# data_dir = ""
+# Allowed web origins. Comma separated, or * for any.
+# cors_origins = "*"
+
+[storage]
+# Storage backend. local, s3, gcs, azure or memory.
+# backend = "local"
+# Local folder. For local storage. Default: <data folder>/files.
+# local_path = ""
+# Bucket / container. For s3, gcs and azure.
+# bucket = ""
+# Path prefix. Optional folder inside the bucket.
+# prefix = ""
+# Region. S3 region (e.g. us-east-1, auto for R2).
+# region = ""
+# Endpoint. S3-compatible endpoint (MinIO, R2, B2, Wasabi, Spaces...). Empty for AWS.
+# endpoint = ""
+# Access key. S3 access key id. Falls back to AWS_ACCESS_KEY_ID.
+# access_key = ""
+# Secret key. S3 secret. Falls back to AWS_SECRET_ACCESS_KEY.
+# secret_key = ""
+# Path-style URLs. Needed by MinIO and some S3-compatible services.
+# path_style = false
+# Allow plain HTTP. For local MinIO without TLS.
+# allow_http = false
+# GCS service account file. Path to a JSON key. Falls back to GOOGLE_SERVICE_ACCOUNT.
+# gcs_service_account = ""
+# Azure storage account. Falls back to AZURE_STORAGE_ACCOUNT_NAME.
+# azure_account = ""
+# Azure access key. Falls back to AZURE_STORAGE_ACCOUNT_KEY.
+# azure_key = ""

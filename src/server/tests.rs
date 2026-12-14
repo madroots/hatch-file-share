@@ -1,0 +1,252 @@
+//! End-to-end checks of the REST API and the MCP endpoint, run in process against
+//! a throwaway database and in-memory storage (no network, no ports).
+
+use super::*;
+use axum::body::{to_bytes, Body};
+use axum::http::Request;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+struct Server {
+    app: axum::Router,
+    dir: PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Reply {
+    status: StatusCode,
+    body: bytes::Bytes,
+}
+
+impl Reply {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|_| panic!("not JSON ({}): {}", self.status, self.text()))
+    }
+    fn error(&self) -> String {
+        self.json()["error"].as_str().unwrap_or_default().to_string()
+    }
+}
+
+impl Server {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("hatch-test-{}", uuid::Uuid::new_v4()));
+        // Defaults only: neither the developer's config.toml nor APP_* variables leak in.
+        let mut boot = BootConfig {
+            values: config::DEFS.iter().map(|d| (d.key.to_string(), d.default.to_string())).collect(),
+            file: None,
+        };
+        boot.set("storage.backend", "memory");
+        let state = Arc::new(AppState::new(boot, dir.clone()).expect("server state"));
+        Self { app: router(state), dir }
+    }
+
+    async fn send(&self, method: &str, path: &str, auth: Option<&str>, headers: &[(&str, &str)], body: impl Into<Body>) -> Reply {
+        let mut req = Request::builder().method(method).uri(path);
+        if let Some(a) = auth {
+            req = req.header("authorization", format!("Bearer {a}"));
+        }
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let res = self.app.clone().oneshot(req.body(body.into()).unwrap()).await.unwrap();
+        let status = res.status();
+        let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        Reply { status, body }
+    }
+
+    async fn json(&self, method: &str, path: &str, auth: Option<&str>, body: Value) -> Reply {
+        self.send(method, path, auth, &[("content-type", "application/json")], body.to_string()).await
+    }
+
+    async fn get(&self, path: &str, auth: Option<&str>) -> Reply {
+        self.send("GET", path, auth, &[], Body::empty()).await
+    }
+
+    /// Creates the first account (the admin) and returns its session token.
+    async fn admin(&self) -> String {
+        let r = self
+            .json("POST", "/api/v1/auth/setup", None, json!({ "username": "admin", "email": "admin@example.com", "password": "long-password-1" }))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        r.json()["token"].as_str().unwrap().to_string()
+    }
+
+    async fn key(&self, session: &str, scopes: &[&str]) -> String {
+        let r = self.json("POST", "/api/v1/me/keys", Some(session), json!({ "name": "agent", "scopes": scopes })).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        r.json()["key"].as_str().unwrap().to_string()
+    }
+
+    /// Calls an MCP tool and returns the JSON-RPC `result` (with `isError`).
+    async fn tool(&self, key: &str, name: &str, args: Value) -> Value {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        let r = self.json("POST", "/mcp", Some(key), call).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        r.json()["result"].clone()
+    }
+}
+
+fn tool_error(result: &Value) -> String {
+    assert_eq!(result["isError"], true, "expected a tool error, got {result}");
+    result["content"][0]["text"].as_str().unwrap_or_default().to_string()
+}
+
+#[tokio::test]
+async fn api_key_scopes_limit_what_agents_can_do() {
+    let s = Server::new();
+    let admin = s.admin().await;
+    let read = s.key(&admin, &["read"]).await;
+    let write = s.key(&admin, &["read", "write"]).await;
+    let admin_key = s.key(&admin, &["admin"]).await;
+
+    let r = s.send("PUT", "/api/v1/upload/a.txt", Some(&read), &[], "hello").await;
+    assert_eq!((r.status, r.error().as_str()), (StatusCode::FORBIDDEN, "missing_scope"));
+
+    let r = s.send("PUT", "/api/v1/upload/a.txt", Some(&write), &[], "hello").await;
+    assert!(r.status.is_success(), "{}", r.text());
+
+    assert_eq!(s.get("/api/v1/shares", Some(&read)).await.status, StatusCode::OK);
+
+    // Only admin-scoped keys of admins reach admin endpoints, even when the owner is an admin.
+    let r = s.get("/api/v1/admin/users", Some(&write)).await;
+    assert_eq!((r.status, r.error().as_str()), (StatusCode::FORBIDDEN, "admin_only"));
+    assert_eq!(s.get("/api/v1/admin/users", Some(&admin_key)).await.status, StatusCode::OK);
+
+    // An agent with a write key cannot mint itself new keys.
+    let r = s.json("POST", "/api/v1/me/keys", Some(&write), json!({ "name": "more", "scopes": ["admin"] })).await;
+    assert!(r.status.is_client_error(), "{}", r.text());
+
+    // A regular user cannot create an admin key.
+    let r = s.json("POST", "/api/v1/auth/register", None, json!({ "username": "bob", "email": "bob@example.com", "password": "long-password-2" })).await;
+    let bob = r.json()["token"].as_str().unwrap().to_string();
+    let r = s.json("POST", "/api/v1/me/keys", Some(&bob), json!({ "name": "x", "scopes": ["admin"] })).await;
+    assert!(r.status.is_client_error(), "{}", r.text());
+}
+
+#[tokio::test]
+async fn unknown_fields_are_rejected_not_ignored() {
+    let s = Server::new();
+    let admin = s.admin().await;
+
+    // "scope" instead of "scopes" used to silently create a read+write key.
+    let r = s.json("POST", "/api/v1/me/keys", Some(&admin), json!({ "name": "typo", "scope": "read" })).await;
+    assert_eq!((r.status, r.error().as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "invalid_body"));
+    assert!(r.json()["message"].as_str().unwrap().contains("scope"), "{}", r.text());
+    assert_eq!(s.get("/api/v1/me/keys", Some(&admin)).await.json()["keys"].as_array().unwrap().len(), 0);
+
+    let r = s
+        .json("POST", "/api/v1/shares", Some(&admin), json!({ "files": [{ "name": "a.txt", "contents": "x" }] }))
+        .await;
+    assert_eq!(r.error(), "invalid_body", "{}", r.text());
+
+    // Broken JSON answers in the API's error shape too.
+    let r = s.send("POST", "/api/v1/auth/login", None, &[("content-type", "application/json")], "{").await;
+    assert_eq!((r.status, r.error().as_str()), (StatusCode::BAD_REQUEST, "invalid_body"));
+
+    let key = s.key(&admin, &["read", "write"]).await;
+    let res = s.tool(&key, "create_share", json!({ "files": [{ "name": "a.txt", "content": "x" }], "expires": "1d" })).await;
+    let err = tool_error(&res);
+    assert!(err.contains("unknown_argument") && err.contains("expiration"), "{err}");
+}
+
+#[tokio::test]
+async fn password_and_view_limit_protect_shares() {
+    let s = Server::new();
+    let admin = s.admin().await;
+    let r = s
+        .json(
+            "POST",
+            "/api/v1/shares",
+            Some(&admin),
+            json!({ "password": "secret12", "max_views": 1, "files": [{ "name": "s.txt", "content": "top secret" }] }),
+        )
+        .await;
+    assert!(r.status.is_success(), "{}", r.text());
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let file = format!("/api/v1/shares/{id}/files/s.txt");
+    let token_url = format!("/api/v1/shares/{id}/token");
+
+    let r = s.get(&file, None).await;
+    assert_eq!((r.status, r.error().as_str()), (StatusCode::FORBIDDEN, "share_token_required"));
+
+    let r = s.send("POST", &token_url, None, &[], Body::empty()).await;
+    assert_eq!(r.error(), "share_password_required");
+    let r = s.json("POST", &token_url, None, json!({ "password": "wrong-one" })).await;
+    assert_eq!(r.error(), "wrong_password");
+
+    let r = s.json("POST", &token_url, None, json!({ "password": "secret12" })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let token = r.json()["token"].as_str().unwrap().to_string();
+    let r = s.send("GET", &file, None, &[("x-share-token", &token)], Body::empty()).await;
+    assert_eq!((r.status, r.text().as_str()), (StatusCode::OK, "top secret"));
+
+    // The single allowed view is used up; the owner still gets in.
+    let r = s.json("POST", &token_url, None, json!({ "password": "secret12" })).await;
+    assert_eq!(r.error(), "share_max_views_exceeded");
+    assert_eq!(s.get(&file, Some(&admin)).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn agent_uploads_with_one_request_and_reads_text_in_slices() {
+    let s = Server::new();
+    let admin = s.admin().await;
+    let key = s.key(&admin, &["read", "write"]).await;
+
+    let r = s.send("PUT", "/api/v1/upload/notes.md?expiration=1h", Some(&key), &[], "0123456789").await;
+    assert!(r.status.is_success(), "{}", r.text());
+    let id = r.json()["id"].as_str().unwrap().to_string();
+
+    let r = s.get(&format!("/api/v1/shares/{id}/files/notes.md/text?offset=2&limit=3"), Some(&key)).await;
+    let v = r.json();
+    assert_eq!((v["content"].as_str(), v["next_offset"].as_u64()), (Some("234"), Some(5)), "{v}");
+
+    let r = s.get(&format!("/api/v1/shares/{id}/files/notes.md"), None).await;
+    assert_eq!((r.status, r.text().as_str()), (StatusCode::OK, "0123456789"));
+}
+
+#[tokio::test]
+async fn mcp_tools_create_and_read_shares() {
+    let s = Server::new();
+    let admin = s.admin().await;
+    let key = s.key(&admin, &["read", "write"]).await;
+    let read = s.key(&admin, &["read"]).await;
+
+    let init = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } } });
+    let r = s.json("POST", "/mcp", Some(&key), init).await;
+    assert_eq!(r.json()["result"]["serverInfo"]["title"], "Hatch");
+
+    let res = s
+        .tool(&key, "create_share", json!({ "name": "Notes", "metadata": { "task": "T-42" }, "files": [{ "name": "a.md", "content": "# hi" }] }))
+        .await;
+    assert_eq!(res["isError"], false, "{res}");
+    let id = res["structuredContent"]["id"].as_str().unwrap().to_string();
+    assert_eq!(res["structuredContent"]["metadata"]["task"], "T-42");
+
+    let res = s.tool(&read, "read_file", json!({ "share_id": format!("http://localhost:3210/s/{id}"), "file": "a.md" })).await;
+    assert_eq!(res["structuredContent"]["content"], "# hi", "{res}");
+
+    let res = s.tool(&read, "create_share", json!({ "files": [{ "name": "b.md", "content": "x" }] })).await;
+    assert!(tool_error(&res).contains("missing_scope"));
+}
+
+#[tokio::test]
+async fn logo_letters_follow_the_brand_name() {
+    let s = Server::new();
+    let admin = s.admin().await;
+    let favicon = |r: Reply| r.text();
+
+    let r = s.json("PATCH", "/api/v1/admin/settings", Some(&admin), json!({ "brand.name": "Acme Files" })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert!(favicon(s.get("/favicon.svg", None).await).contains(">AF</text>"));
+
+    s.json("PATCH", "/api/v1/admin/settings", Some(&admin), json!({ "brand.logo_text": "Z" })).await;
+    assert!(favicon(s.get("/favicon.svg", None).await).contains(">Z</text>"));
+}

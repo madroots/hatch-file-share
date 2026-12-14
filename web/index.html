@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{NAME}}</title>
+  <meta name="description" content="{{TAGLINE}}">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="Guide for AI agents">
+  <link rel="stylesheet" href="/assets/app.css">
+  <style>:root { --accent: {{ACCENT}}; }</style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" data-link><span class="logo" id="logo">·</span><span id="brand-name">{{NAME}}</span></a>
+    <button class="menu-btn" id="menu" aria-label="Menu">☰</button>
+    <nav id="nav"></nav>
+  </header>
+  <main id="app"><div class="center muted">Loading…</div></main>
+  <footer class="footer" id="footer"></footer>
+  <div id="toasts"></div>
+  <noscript><p class="center">This page needs JavaScript. Agents: read <a href="/llms.txt">/llms.txt</a>.</p></noscript>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

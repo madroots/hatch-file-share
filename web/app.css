@@ -129,7 +129,9 @@ svg.i { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor;
 
 .topbar {
   position: sticky; top: 0; z-index: 30; height: 60px; display: flex; align-items: center; gap: 16px;
-  padding: 0 max(32px, env(safe-area-inset-right)) 0 max(32px, env(safe-area-inset-left)); background: var(--chrome); border-bottom: 1px solid var(--chrome-edge); color: var(--on-chrome);
+  /* The bar spans the window; its contents line up with the page column below. */
+  padding: 0 max(24px, env(safe-area-inset-right), calc((100% - var(--page)) / 2)) 0 max(24px, env(safe-area-inset-left), calc((100% - var(--page)) / 2));
+  background: var(--chrome); border-bottom: 1px solid var(--chrome-edge); color: var(--on-chrome);
 }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--on-chrome); font-size: 17px; font-weight: 600; letter-spacing: -0.2px; text-decoration: none !important; margin-right: 24px; flex: none; }
 .brand-name { white-space: nowrap; }
